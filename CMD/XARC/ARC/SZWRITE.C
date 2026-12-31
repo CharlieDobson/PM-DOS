@@ -32,8 +32,14 @@
  *   Copy          files that are already compressed.  Squeezing a JPEG
  *                 again costs time and comes out a little bigger.
  *
- * A folder is closed and the next of its kind begun at 1 GB, the largest
- * XArchive's extractor will take (SZ_MAX_UNPACK_SIZE).
+ * A folder is closed and the next of its kind begun at 1 GB (SZW_FOLDER_MAX).
+ * The extractor has taken any 32-bit folder since 2026-12-30, but XArc 2.2
+ * and before stop at 1 GB, and a smaller folder costs less to reach one
+ * file in.
+ *
+ * UP TO 4 GB - 1 IN ALL.  ftell cannot say where a stream is past 2 GB, so
+ * every byte that goes into the archive goes through SzwPut, which counts
+ * it and stops with SZ_ERR_TOOBIG before the archive would pass PlatFileMax.
  *
  * THE DICTIONARY decides both how well a big solid archive compresses and
  * how much memory anyone will need to extract it.  It is the largest power
@@ -62,6 +68,7 @@
 #include "aes.h"       /* AES-256-CBC, for deleting from an encrypted 7z */
 
 #define SZW_MAX_FOLDERS       64
+#define SZW_FOLDER_MAX        ( (uint32_t)1 << 30 )   /* a new folder past here */
 #define SZW_DICT_MIN          ( (uint32_t)1 << 16 )
 #define SZW_DICT_MAX          ( (uint32_t)1 << 26 )
 #define SZW_BCJ_BUF           65536U
@@ -437,6 +444,18 @@ static uint32_t RawRead( void *user, uint8_t *buf, uint32_t len )
             e->realSize = 0;
         }
 
+        /* A file that grew after the scan could carry the count past what 32
+         * bits hold, and the folder's size would wrap: stop the job instead. */
+        if ( len > 0xFFFFFFFFUL - r->rawIn )
+        {
+            char path[SZ_MAX_NAME * 2];
+            CompSourcePath( j, r->cur, path, sizeof( path ) );
+            CompSetProblem( j, path );
+            r->readError = 1;
+            fclose( r->fp );
+            r->fp = 0;
+            return 0;
+        }
         n = fread( buf, 1, len, r->fp );
         if ( n > 0 )
         {
@@ -553,10 +572,25 @@ static uint32_t FolderRead( void *user, uint8_t *buf, uint32_t len )
     return SzwFilterRead( &r->fin, buf, len );
 }
 
+/* The archive being written, and how far it has got. */
+typedef struct {
+    FILE     *f;
+    uint32_t  pos;          /* where the stream stands: counted, not ftell'd */
+    uint32_t  most;         /* the longest the archive may be (PlatFileMax) */
+    int       tooBig;       /* a write was refused for passing 'most' */
+} SzwFile;
+
+static int SzwPut( SzwFile *o, const void *data, uint32_t len )
+{
+    if ( len > o->most - o->pos ) { o->tooBig = 1; return 0; }
+    if ( len && fwrite( data, 1, len, o->f ) != len ) return 0;
+    o->pos += len;
+    return 1;
+}
+
 static int FileSink( void *user, const uint8_t *data, uint32_t len )
 {
-    FILE *f = (FILE *)user;
-    return fwrite( data, 1, len, f ) == len;
+    return SzwPut( (SzwFile *)user, data, len );
 }
 
 typedef struct {
@@ -875,7 +909,7 @@ static uint32_t MemRead( void *user, uint8_t *buf, uint32_t len )
  * archive after the main stream: lc 0, lp 2, pb 2 for 4-byte big-endian
  * addresses, as 7-Zip codes them, and a dictionary no bigger than the
  * stream or 1 MB. */
-static int WriteSideStream( FILE *f, const uint8_t *p, uint32_t len, uint8_t props[5], uint32_t *packed )
+static int WriteSideStream( SzwFile *f, const uint8_t *p, uint32_t len, uint8_t props[5], uint32_t *packed )
 {
     LzmaEncProps lp;
     MemIn        m;
@@ -897,13 +931,13 @@ static int WriteSideStream( FILE *f, const uint8_t *p, uint32_t len, uint8_t pro
 
 /* The main pass is over: the range-coder bits go out raw, then the two
  * target streams through LZMA.  Fills in the folder's sizes and props. */
-static int Bcj2Finish( Bcj2Enc *b, FILE *f, SzwFolder *fo )
+static int Bcj2Finish( Bcj2Enc *b, SzwFile *f, SzwFolder *fo )
 {
     int rc;
 
     LzmaRcEnd( &b->rc );
     if ( b->call.failed || b->jump.failed || b->rcOut.failed ) return SZ_ERR_MEMORY;
-    if ( fwrite( b->rcOut.p, 1, b->rcOut.len, f ) != b->rcOut.len ) return SZ_ERR_WRITE;
+    if ( !SzwPut( f, b->rcOut.p, b->rcOut.len ) ) return f->tooBig ? SZ_ERR_TOOBIG : SZ_ERR_WRITE;
     fo->rcSize  = b->rcOut.len;
     fo->callLen = b->call.len;
     fo->jumpLen = b->jump.len;
@@ -978,20 +1012,20 @@ int SzwOutEnd( SzwOut *o )
 /* The end header, packed as 7-Zip packs its own, and the 32-byte start
  * header: signature, version 0.4, its own CRC, then where the end header
  * is, how long, and its CRC (ARCCOMPI.H). */
-int SzwFinish( FILE *f, long base, const HBuf *h, const uint8_t *rk,
-               const uint8_t *aesProps, long *end )
+int SzwFinish( FILE *f, uint32_t base, uint32_t at, const HBuf *h,
+               const uint8_t *rk, const uint8_t *aesProps, uint32_t *end )
 {
     static const uint8_t sig[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
     HBuf           packed, rec;
     const uint8_t *hdr    = h->p;
     uint32_t       hdrLen = h->len;
-    long           hdrPos = ftell( f ), at;
+    uint32_t       hdrPos = at, most = PlatFileMax();
     uint8_t        start[32];
     int            rc = SZ_OK;
 
     memset( &packed, 0, sizeof( packed ) );
     memset( &rec, 0, sizeof( rec ) );
-    if ( hdrPos < 0 ) return SZ_ERR_WRITE;
+    if ( at < base || at - base < 32 || at > most ) return SZ_ERR_WRITE;
 
     if ( hdrLen > 128 || ( hdrLen > 0 && rk ) )
     {
@@ -1052,18 +1086,20 @@ int SzwFinish( FILE *f, long base, const HBuf *h, const uint8_t *rk,
             HByte( &rec, k7zEnd );
             HByte( &rec, k7zEnd );
             if ( rec.failed ) rc = SZ_ERR_MEMORY;
+            else if ( packed.len > most - hdrPos ) rc = SZ_ERR_TOOBIG;
             else if ( fwrite( packed.p, 1, packed.len, f ) != packed.len )
             {
                 rc = SZ_ERR_WRITE;
             }
             else
             {
-                hdrPos = ftell( f );
+                hdrPos += packed.len;
                 hdr = rec.p;
                 hdrLen = rec.len;
             }
         }
     }
+    if ( rc == SZ_OK && hdrLen > most - hdrPos ) rc = SZ_ERR_TOOBIG;
     if ( rc == SZ_OK && hdrLen && fwrite( hdr, 1, hdrLen, f ) != hdrLen )
     {
         rc = SZ_ERR_WRITE;
@@ -1071,7 +1107,7 @@ int SzwFinish( FILE *f, long base, const HBuf *h, const uint8_t *rk,
 
     if ( rc == SZ_OK )
     {
-        at = ftell( f );
+        at = hdrPos + hdrLen;
         if ( end ) *end = at;
         memset( start, 0, 32 );
         memcpy( start, sig, 6 );
@@ -1083,7 +1119,7 @@ int SzwFinish( FILE *f, long base, const HBuf *h, const uint8_t *rk,
             ArcPut32( start + 28, Crc32Calc( hdr, hdrLen ) );
         }
         ArcPut32( start + 8, Crc32Calc( start + 12, 20 ) );
-        if ( fseek( f, base, SEEK_SET ) != 0 ||
+        if ( PlatSeek( f, base ) != 0 ||
              fwrite( start, 1, 32, f ) != 32 || fflush( f ) != 0 )
         {
             rc = SZ_ERR_WRITE;
@@ -1108,7 +1144,12 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
     HBuf       h;
     uint8_t    start[32];
     uint8_t   *sniff = 0;
+    SzwFile    out;
 
+    out.f = f;
+    out.pos = 0;
+    out.most = PlatFileMax();
+    out.tooBig = 0;
     memset( &h, 0, sizeof( h ) );
     memset( fo, 0, sizeof( fo ) );
     j->dictSize = 0;
@@ -1134,7 +1175,7 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
             FILE *s;
             int   isText = 0;
             CompSourcePath( j, e, path, sizeof( path ) );
-            s = fopen( path, "rb" );
+            s = PlatOpen( path, "rb" );
             if ( s )
             {
                 size_t   got = fread( sniff, 1, SNIFF_BYTES, s );
@@ -1154,7 +1195,7 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
 
     /* Empty files lead (they need no folder); the rest are grouped by kind
      * (and, for sampled data, by frame size), a new folder at each change
-     * and at the 1 GB mark. */
+     * and at SZW_FOLDER_MAX. */
     {
         unsigned a = 0, b;
         uint32_t *tmp = (uint32_t *)malloc( ( nFiles ? nFiles : 1 ) * sizeof( uint32_t ) );
@@ -1173,7 +1214,8 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
         SzwFolder *cur = nFo ? &fo[nFo - 1] : 0;
         if ( !cur || cur->kind != e->kind ||
              ( e->kind == CK_DELTA && cur->delta != (unsigned)e->delta ) ||
-             ( cur->count && cur->planned + e->size > SZ_MAX_UNPACK_SIZE ) )
+             ( cur->count && ( cur->planned >= SZW_FOLDER_MAX ||
+                               e->size > SZW_FOLDER_MAX - cur->planned ) ) )
         {
             if ( nFo == SZW_MAX_FOLDERS ) { rc = SZ_ERR_TOOBIG; goto done; }
             cur = &fo[nFo++];
@@ -1189,12 +1231,12 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
 
     /*---- The packed streams -------------------------------------------- */
     memset( start, 0, sizeof( start ) );
-    if ( fwrite( start, 1, 32, f ) != 32 ) { rc = SZ_ERR_WRITE; goto done; }
+    if ( !SzwPut( &out, start, 32 ) ) { rc = SZ_ERR_WRITE; goto done; }
 
     for ( i = 0; i < nFo && rc == SZ_OK; i++ )
     {
         FolderReader r;
-        long         startPos = ftell( f );
+        uint32_t     startPos = out.pos;
         uint32_t     inT = 0, outT = 0;
 
         memset( &r, 0, sizeof( r ) );
@@ -1212,7 +1254,7 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
             if ( !buf ) { rc = SZ_ERR_MEMORY; break; }
             while ( ( n = RawRead( &r, buf, COMP_IOBUF ) ) > 0 )
             {
-                if ( fwrite( buf, 1, n, f ) != n ) { rc = SZ_ERR_WRITE; break; }
+                if ( !SzwPut( &out, buf, n ) ) { rc = SZ_ERR_WRITE; break; }
                 inT += n;
                 outT += n;
                 if ( !CompProgress( j, (int)( r.overall + r.next - 1 ), (int)j->nOrder,
@@ -1250,18 +1292,19 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
                 r.fin.delta = fo[i].delta;        /* dHist and dPos are 0 */
             ep.j = j;
             ep.r = &r;
-            rc = Lzma2Encode( &p, FolderRead, &r, FileSink, f, EncProgress, &ep, &inT, &outT );
+            rc = Lzma2Encode( &p, FolderRead, &r, FileSink, &out, EncProgress, &ep, &inT, &outT );
             free( r.fin.bbuf );
             if ( r.b2 )
             {
                 /* The main stream is down; now the three cut out of it.
                  * Nothing read means nothing to follow: the folder goes. */
                 if ( rc == SZ_OK && !j->cancelled && !r.readError && r.rawIn > 0 )
-                    rc = Bcj2Finish( r.b2, f, &fo[i] );
+                    rc = Bcj2Finish( r.b2, &out, &fo[i] );
                 Bcj2EncFree( r.b2 );
             }
         }
         if ( r.fp ) { fclose( r.fp ); r.fp = 0; }
+        if ( out.tooBig ) rc = SZ_ERR_TOOBIG;      /* whatever the coder made of it */
         if ( rc == SZ_OK && j->cancelled ) rc = SZ_ERR_CANCEL;
         if ( rc == SZ_OK && r.readError ) rc = SZ_ERR_READ;
         if ( rc != SZ_OK ) break;
@@ -1279,7 +1322,8 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
         {
             /* Everything in it vanished or was empty by the time it was
              * read: take the folder out, and its few bytes with it. */
-            fseek( f, startPos, SEEK_SET );
+            if ( PlatSeek( f, startPos ) != 0 ) { rc = SZ_ERR_WRITE; break; }
+            out.pos = startPos;
             fo[i].packSize = 0;
             fo[i].numSubs = 0;
         }
@@ -1393,10 +1437,10 @@ int SzWriteArchive( ArcCompJob *j, FILE *f )
      * anything: 7-Zip's default, and a big saving for an archive of many
      * small files (UTF-16 names). */
     {
-        long end = 0;
+        uint32_t end = 0;
 
-        rc = SzwFinish( f, 0, &h, NULL, NULL, &end );
-        if ( rc == SZ_OK ) j->outBytes = (uint32_t)end;
+        rc = SzwFinish( f, 0, out.pos, &h, NULL, NULL, &end );
+        if ( rc == SZ_OK ) j->outBytes = end;
     }
 
 done:

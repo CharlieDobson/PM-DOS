@@ -165,6 +165,84 @@ void popup_free( POPUP *pop )
 }
 
 /* ------------------------------------------------------------------ */
+/* access letters (DOSFORMS.CPP)                                       */
+/* ------------------------------------------------------------------ */
+
+int hot_color( int fg, int bg )
+{
+    if ( bg == BG_WHITE ) {
+        return fg == FG_RED ? FG_BLUE : FG_RED;
+    }
+    return fg == FG_YELLOW ? FG_BRIGHT_WHITE : FG_YELLOW;
+}
+
+int hot_index( const char *text, char letter )
+{
+    int at, want;
+
+    if ( text == NULL || letter == 0 ) {
+        return -1;
+    }
+    want = toupper( (unsigned char)letter );
+    for ( at = 0; text[at]; at++ ) {
+        if ( (at == 0 || text[at - 1] == ' ') && toupper( (unsigned char)text[at] ) == want ) {
+            return at;
+        }
+    }
+    for ( at = 0; text[at]; at++ ) {
+        if ( toupper( (unsigned char)text[at] ) == want ) {
+            return at;
+        }
+    }
+    return -1;
+}
+
+void df_hot_text( int row, int col, const char *text, char letter, int fg, int bg )
+{
+    char one[2];
+    int at;
+
+    if ( text == NULL ) {
+        return;
+    }
+    df_text( row, col, text, fg, bg );
+    at = hot_index( text, letter );
+    if ( at < 0 ) {
+        return;
+    }
+    one[0] = text[at];
+    one[1] = 0;
+    df_text( row, col + at, one, hot_color( fg, bg ), bg );
+}
+
+int alt_letter( int key )
+{
+    static const char top[] = "QWERTYUIOP";
+    static const char home[] = "ASDFGHJKL";
+    static const char bottom[] = "ZXCVBNM";
+    static const char digits[] = "1234567890";
+    int scan;
+
+    if ( key < 0x100 || key > 0x1FF ) {
+        return 0;
+    }
+    scan = key & 0xFF;
+    if ( scan >= 0x10 && scan <= 0x19 ) {
+        return top[scan - 0x10];
+    }
+    if ( scan >= 0x1E && scan <= 0x26 ) {
+        return home[scan - 0x1E];
+    }
+    if ( scan >= 0x2C && scan <= 0x32 ) {
+        return bottom[scan - 0x2C];
+    }
+    if ( scan >= 0x78 && scan <= 0x81 ) {
+        return digits[scan - 0x78];
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* buttons: "[ Label ]" on one row                                     */
 /* ------------------------------------------------------------------ */
 
@@ -185,15 +263,19 @@ void button_row( BUTTON *btn, int row, int col )
     btn->at.end_col = col + width - 1;
 }
 
+/* With the focus the whole button is one color pair, the letter
+   included: it says "Enter presses this", as BUTTON.CPP draws it, and
+   the brackets become arrowheads (CP437 11h and 10h). */
 void button_draw( const BUTTON *btn )
 {
     int top = btn->at.row + 1, left = btn->at.col + 1, right = btn->at.end_col + 1;
     int inner = right - left - 1, len;
+    int fg = btn->focus ? FOCUS_FG : btn->fg, bg = btn->focus ? FOCUS_BG : btn->bg;
     char temp[24];
 
-    df_fill( top, left, top, right, btn->bg );
-    df_text( top, left, "[", btn->fg, btn->bg );
-    df_text( top, right, "]", btn->fg, btn->bg );
+    df_fill( top, left, top, right, bg );
+    df_text( top, left, btn->focus ? "\x11" : "[", fg, bg );
+    df_text( top, right, btn->focus ? "\x10" : "]", fg, bg );
     if ( btn->label[0] && inner > 0 ) {
         len = (int)strlen( btn->label );
         if ( len > inner ) {
@@ -201,7 +283,7 @@ void button_draw( const BUTTON *btn )
         }
         memcpy( temp, btn->label, (size_t)len );
         temp[len] = 0;
-        df_text( top, left + 1 + (inner - len) / 2, temp, btn->fg, btn->bg );
+        df_hot_text( top, left + 1 + (inner - len) / 2, temp, btn->focus ? 0 : btn->hot, fg, bg );
     }
 }
 

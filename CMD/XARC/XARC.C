@@ -1097,7 +1097,7 @@ static void compress_report( ArcCompJob *job, const char *archive, int rc )
                 sprintf( text + strlen( text ), "\n  %d with a name too long", ArcCompTooLong( job ) );
             }
             if ( ArcCompTooBig( job ) ) {
-                sprintf( text + strlen( text ), "\n  %d of 2 GB or more", ArcCompTooBig( job ) );
+                sprintf( text + strlen( text ), "\n  %d of %d GB or more", ArcCompTooBig( job ), ArcCompLimitGB() );
             }
             sprintf( text + strlen( text ), "\nThe first was %s", prob );
         }
@@ -1126,8 +1126,9 @@ static void compress_report( ArcCompJob *job, const char *archive, int rc )
                        "Nothing was written.", shown );
         break;
     case SZ_ERR_TOOBIG:
-        strcpy( text, "Too much for one archive.  A zip holds at most 65,535 entries, "
-                      "and XArc writes archives of up to 2 GB." );
+        sprintf( text, "Too much for one archive.  A zip holds at most 65,535 entries, "
+                       "and XArc writes archives of up to %d GB.",
+                 ArcCompLimitGB() );
         break;
     case SZ_ERR_MEMORY:
     case SZ_ERR_NORAM:

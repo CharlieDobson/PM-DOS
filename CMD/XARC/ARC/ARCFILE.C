@@ -20,7 +20,7 @@
 #include "mslzarc.h"
 #include "arccryp.h"      /* AC_MAX_PW */
 #include "volio.h"
-#include "platform.h"     /* ClearFileAttr */
+#include "platform.h"     /* ClearFileAttr, PlatOpen */
 
 #define FMT_NONE  0      /* emptied: a reopen after a delete failed */
 #define FMT_7Z    1
@@ -562,8 +562,10 @@ int ArcOpenPw( const char *path, const char *pw, ArcFile **out )
     /* Sniff through VOLIO, not a bare fopen: when the user opens a LATER
      * volume of a split set - .004 of six - that file has no signature of
      * its own, and only the joined stream starts with the archive.  Reading
-     * the named file directly would call a perfectly good 7z a bad one. */
-    if ( VolOpen( path, &fp ) != SZ_OK ) return SZ_ERR_OPEN;
+     * the named file directly would call a perfectly good 7z a bad one.
+     * A file or set of 4 GB or more is SZ_ERR_TOOBIG, and says so. */
+    rc = VolOpen( path, &fp );
+    if ( rc != SZ_OK ) return ( rc == SZ_ERR_TOOBIG ) ? rc : SZ_ERR_OPEN;
     got = VolRead( sig, 1, 8, fp );
     if ( got >= 7 )
     {
@@ -1051,7 +1053,7 @@ int ArcWantWrite( const char *path )
 {
     FILE *f;
 
-    f = fopen( path, "rb" );
+    f = PlatOpen( path, "rb" );    /* fopen misses a 2 GB file on DOS 7.1 */
     if ( !f ) return 1;                    /* nothing there - just write   */
     fclose( f );
 
@@ -2431,7 +2433,7 @@ int ArcTempBeside( const char *target, const char *prefix, char *dst, int size )
 
         memcpy( dst, target, (size_t)dirLen );
         sprintf( dst + dirLen, "%.4s%04d.TMP", prefix, i );
-        probe = fopen( dst, "rb" );
+        probe = PlatOpen( dst, "rb" );
         if ( !probe ) return 1;
         fclose( probe );
     }
@@ -2650,7 +2652,7 @@ FILE *ArcDelScratch( void )
         {
             return NULL;
         }
-        g_scratch[i].f = fopen( g_scratch[i].name, "w+b" );
+        g_scratch[i].f = PlatOpen( g_scratch[i].name, "w+b" );
         return g_scratch[i].f;
     }
     return NULL;
@@ -2742,7 +2744,7 @@ int ArcDeleteItems( ArcFile *a, const int *indices, int count,
     }
 
     f = ArcTempBeside( a->path, "XDEL", temp, sizeof( temp ) )
-        ? fopen( temp, "w+b" ) : NULL;
+        ? PlatOpen( temp, "w+b" ) : NULL;
     if ( !f ) { free( del ); return SZ_ERR_WRITE; }
 
     g_delPath = a->path;

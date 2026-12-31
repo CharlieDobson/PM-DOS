@@ -52374,3 +52374,69 @@ run on a copy of the committed files (C:\Temp\pmk\r073) made the same
 BIN byte for byte.  RUNTESTS after the last change (12-27): every row
 matched, and NLSTESTS.  Left out as before: MPLAY's WMA files
 (.gitignore).
+
+
+XARC: ARCHIVES TO 4 GB - 1, AND COMPRESS BY KEYS (2026-12-30)
+---------------------------------------------------------------------
+A tester's report: a zip holds up to 4,294,967,295 bytes, PKUNZIP 2.5
+and 7-Zip for DOS open 4 GB zips, and XARC stopped at 2,000 MB; and in
+the Compress box, Zip or 7-Zip could only be picked with the mouse.
+Charlie: 4 GB - 1 for reading and writing, and "Yes, and deliver it"
+for the box.
+
+4 GB - 1.  ARC\ is re-copied from DU32's XArchive (its BUILD-NOTES.txt,
+same date, has the detail): every place in a file is 32 bits unsigned,
+Compress no longer stops at 2,000 MB of input and stops only when the
+archive would pass 4 GB - 1, a file of 4 GB or more is skipped, and a
+DecodeFolder overrun in SZARC.C is fixed.  The cabinet writer stays at
+2 GB and a zip at 65,535 entries.  LIBIO.C: a stream's place is a
+uint32_t, and xa_seek_to, xa_length and xa_truncate (INC\stdio.h) take
+any 32-bit place; PMDOSPLT.C's PlatSeek, PlatLength and PlatTruncate
+call them.  The kernel already took every 32-bit place in 42h and stops
+a write at FFFFFFFFh.  CLI.C's and XARC.C's "2 GB" messages say
+ArcCompLimitGB's figure.
+
+THE COMPRESS BOX.  As the DOS build's (COMPDLG.CPP): Tab and Shift+Tab
+go round every control in the order it reads - the archive name, Browse,
+the format, the two options, the exclusions, OK and Cancel - and the
+control with the focus is shown.  Each control's letter has a color of
+its own (A, B, Z, 7, F, C, E).  From a field the letters need Alt;
+anywhere else the plain letter works too.  Up and Down pick the format
+while it has the focus.  Enter is OK unless a button has the focus, and
+Esc cancels.  UIWID.C has the check box, radio group and focus ring
+(ring_*); UI.C draws a hot letter (df_hot_text) and a button with the
+focus.  MENU.C's own copy of alt_letter is gone; UI.C's is the one.
+TREEVIEW shares UI.C, so it is rebuilt too; its screens are the same.
+
+NEW SIZES: XARC.EXE 285,900 (281,556), TREEVIEW.EXE 40,770 (40,410).
+
+TESTED headless in DOSBox-X under PM-DOS.  The box: Alt+7, Tab Tab and
+Down, a plain 7 with a button focused, Shift+Tab to Cancel and Enter,
+Up back to Zip, and the mouse; each archive made tested "Integrity OK".
+TREEVIEW, old build against new: the same screens, colors included, and
+the About box and Alt+H.
+
+Past 2 GB, on a 14,000 MB FAT32 disk: XARC listed and tested a
+2,306,990,935-byte zip and a 2,306,990,834-byte 7z whose second
+entries lie past 2 GB (Integrity OK); made a 2,306,873,231-byte zip of
+a 2,306,867,200-byte file and a small one, its second header and its
+directory past 2 GB, and tested it OK; and took the big entry out of
+the first zip.  On the host 7-Zip tests both zips OK and their files
+are the sources byte for byte.  Writing there runs at about 0.7 MB a
+second, so an extract of the 2.3 GB file ran out of time and was not
+run again; making the zip writes the same way.  RUNTESTS was not run:
+none of its tests runs XARC or TREEVIEW, and nothing else changed.
+
+NOT TESTED.  Real hardware.  Setup run from the new diskettes.
+
+  DELIVERED: BIN\XARC.EXE and BIN\TREEVIEW.EXE; IMAGES\SETUP\ whole
+(DISK1-3, SETUPUSB.IMG, PMDOSCD.ISO, STAGE, CD and MKIMG.CMD) and
+IMAGES\PMDOS3.IMG, from a mirror whose BIN was S:'s but the two
+programs.  Disk 2 is now full, 2847 of 2847 clusters: EL3C515.SY_
+moved to disk 3 and VIRTIO.SY_ to disk 2, and SETUP.INF says so.  The
+packed XARC.EX_ and TREEVIEW.EX_ unpack to BIN's.  The two programs put
+in place (FATREPL, fat32put.pl) in IMAGES\HD16.IMG and HD32.IMG and in
+the VM's, read back byte for byte; on a boot of a copy of each, CHKDSK
+C: clean before and after XARC made and tested a zip.  The VM's
+PMDOS3.IMG whole (VM backups .bak-20261230-2147).  S:'s old files are
+in C:\Temp\pmk\xa4g-2182\bak.

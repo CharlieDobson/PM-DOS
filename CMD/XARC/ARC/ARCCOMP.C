@@ -43,14 +43,18 @@
 
 #define WALK_MAX_DEPTH   100
 
-/* The most file data one archive may be given: 2000 MB (times 1,048,576).
- * Every offset the writers use is a signed 'long', so the archive FILE has
- * to stay under 2,147,483,647 bytes.  Data that will not compress comes out
- * stored, no smaller than it went in; and a zip of 65,535 entries with the
- * longest names allowed carries about 37 MB of local and central headers on
- * top of that.  2000 MB of input therefore tops out near 2037 MB of archive,
- * under the wall with about 10 MB to spare. */
-#define COMP_MAX_INPUT   0x7D000000UL
+/* HOW BIG AN ARCHIVE MAY BE.  Every offset the writers keep is 32 bits
+ * unsigned, so an archive may be up to PlatFileMax: 4 GB - 1, or 2 GB - 1
+ * where the system cannot reach past 2 GB.  ArcCompScan works out the
+ * longest the archive could come out (ArchiveFits) and turns the job away
+ * before anything is written; the writers also stop at PlatFileMax, for a
+ * file that grows after the scan.
+ *
+ * Bytes of the 7z header given to each entry, besides its name: CRC, sizes,
+ * time, attributes and its share of the folder records.  And the bytes
+ * left for the rest of the header and the start header. */
+#define COMP_7Z_ENTRY    64UL
+#define COMP_7Z_FIXED    65536UL
 
 /*===========================================================================
  * Small string helpers
@@ -354,9 +358,8 @@ static int BaseIndex( ArcCompJob *j, const char *dir )
 }
 
 /* The running total of input bytes is 32 bits.  Three files of 1.5 GB would
- * carry it past 4 GB and back round to a figure under COMP_MAX_INPUT, and
- * the archive would be started; so it pins at the top instead, and the check
- * in ArcCompScan refuses. */
+ * carry it past 4 GB and back round to a small figure; so it pins at the
+ * top instead.  It is only shown: ArchiveFits makes the decision. */
 static uint32_t AddSat( uint32_t total, uint32_t add )
 {
     return ( total + add < total ) ? 0xFFFFFFFFUL : total + add;
@@ -409,7 +412,7 @@ FILE *CompOpenSource( ArcCompJob *j, CompEntry *e )
     FILE *f;
 
     CompSourcePath( j, e, path, sizeof( path ) );
-    f = fopen( path, "rb" );
+    f = PlatOpen( path, "rb" );
     if ( !f )
     {
         e->state = CS_SKIPPED;
@@ -661,6 +664,51 @@ static int DropDuplicates( ArcCompJob *j )
 /*===========================================================================
  * Scan
  *===========================================================================*/
+
+/* *total += add, unless that would pass 'most' (*total is at most 'most'):
+ * then 0, and *total is left as it was. */
+static int AddWithin( uint32_t *total, uint32_t add, uint32_t most )
+{
+    if ( add > most - *total ) return 0;
+    *total += add;
+    return 1;
+}
+
+/* 1 if the archive, at its longest, stays within PlatFileMax.
+ *
+ * zip: every byte of every file, since a file that does not shrink is
+ *      written stored; a 30-byte local and a 46-byte central header with
+ *      the name in each, one byte over for the '/' after a folder; and the
+ *      22-byte end record.  Nothing else goes in, so this is exact.
+ * 7z:  every byte, and 1/8192 more for LZMA2's chunk headers (3 bytes in
+ *      each 64 KB that will not compress); COMP_7Z_ENTRY bytes and the
+ *      UTF-16 name per entry; COMP_7Z_FIXED for the rest.  BCJ2 on a file
+ *      that is almost all jumps could still pass it, which the writer's
+ *      own stop then catches. */
+static int ArchiveFits( ArcCompJob *j )
+{
+    uint32_t most = PlatFileMax(), total = 0, data = 0;
+    unsigned k;
+    int      is7z = ( j->fmt == ARC_CF_7Z );
+
+    for ( k = 0; k < j->nOrder; k++ )
+    {
+        const CompEntry *e = &j->ents[ j->order[k] ];
+        uint32_t name = (uint32_t)strlen( CompStoredName( j, e ) ) + 1;
+        uint32_t head = is7z ? COMP_7Z_ENTRY + 2 * name : 30 + 46 + 2 * name;
+
+        if ( !AddWithin( &total, head, most ) ) return 0;
+        if ( e->isDir ) continue;
+        if ( !AddWithin( &total, e->size, most ) ) return 0;
+        data += e->size;           /* no wrap: data is at most total */
+    }
+    if ( is7z )
+    {
+        if ( !AddWithin( &total, data / 8192 + 1, most ) ) return 0;
+        return AddWithin( &total, COMP_7Z_FIXED, most );
+    }
+    return AddWithin( &total, 22, most );
+}
 int ArcCompScan( ArcCompJob *j, const char *archivePath,
                  ArcCompProgress prog, void *user )
 {
@@ -705,10 +753,10 @@ int ArcCompScan( ArcCompJob *j, const char *archivePath,
     if ( files == 0 ) return SZ_ERR_NOFILES;
 
     /* Past what one archive can hold here: a zip's directory counts entries
-     * in 16 bits, and the data stops at COMP_MAX_INPUT - see the top of this
-     * file for why that figure keeps the archive under a 'long'. */
+     * in 16 bits, and the archive stops at PlatFileMax - see the top of
+     * this file. */
     if ( j->fmt == ARC_CF_ZIP && j->nOrder > 65535UL ) return SZ_ERR_TOOBIG;
-    if ( j->totalBytes > COMP_MAX_INPUT ) return SZ_ERR_TOOBIG;
+    if ( !ArchiveFits( j ) ) return SZ_ERR_TOOBIG;
 
     j->scanned = 1;
     return SZ_OK;
@@ -1007,7 +1055,7 @@ int ArcCompRun( ArcCompJob *j, const char *archivePath,
     /* The archive is written beside its target, so the last rename stays on
      * one drive. */
     f = ArcTempBeside( j->outFull, "XARC", temp, sizeof( temp ) )
-        ? fopen( temp, "w+b" ) : NULL;
+        ? PlatOpen( temp, "w+b" ) : NULL;
     if ( !f )
     {
         CompSetProblem( j, j->outFull );
@@ -1048,6 +1096,7 @@ int      ArcCompDuplicates( ArcCompJob *j ) { return j->nDup; }
 int      ArcCompUnreadable( ArcCompJob *j ) { return j->nUnread; }
 int      ArcCompTooLong( ArcCompJob *j )    { return j->nLong; }
 int      ArcCompTooBig( ArcCompJob *j )     { return j->nBig; }
+int      ArcCompLimitGB( void )   { return PlatFileMax() > PLAT_FILE_2GB ? 4 : 2; }
 int      ArcCompMissing( ArcCompJob *j )    { return j->nMissing; }
 const char *ArcCompProblem( ArcCompJob *j ) { return j->problem; }
 uint32_t ArcCompDictSize( ArcCompJob *j )   { return j->dictSize; }

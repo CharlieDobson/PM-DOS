@@ -16,6 +16,12 @@
  * never larger than what it replaces, the entries after it simply follow on,
  * and the file is cut to its final length at the end.
  *
+ * UP TO 4 GB - 1.  Every offset in a zip is 32 bits unsigned, so an archive
+ * may be 4,294,967,295 bytes long - and so may one entry - which is also the
+ * most FAT32 holds.  ftell cannot say where a stream is past 2 GB, so the
+ * writer counts every byte it writes, and stops with SZ_ERR_TOOBIG before
+ * the archive would pass PlatFileMax.
+ *
  * NAMES are written in the OEM code page, as the zip format has always had
  * it for MS-DOS-made entries.  DOS and OS/2 names already are; a Win32 name
  * is ANSI and is converted (CharToOemBuff), which is what ZIPARC.C undoes
@@ -27,8 +33,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <io.h>             /* _chsize */
 #include "arccompi.h"
+#include "platform.h"       /* PlatSeek, PlatTruncate, PlatFileMax */
 #include "deflenc.h"
 #include "crc32.h"
 
@@ -38,20 +44,51 @@
 #define ZIP_FLAG_MAX     0x0002     /* deflated with -ex                    */
 
 typedef struct {
-    FILE   *f;
-    int     failed;
+    FILE     *f;
+    int       failed;
+    int       tooBig;       /* failed because the archive would pass 'most' */
+    int       overTry;      /* the deflate attempt would pass 'most'        */
+    uint32_t  pos;          /* where the stream stands: counted, not ftell'd */
+    uint32_t  most;         /* the longest the archive may be (PlatFileMax) */
 } ZipOut;
 
 static int PutBytes( ZipOut *o, const void *p, uint32_t n )
 {
-    if ( !o->failed && n && fwrite( p, 1, n, o->f ) != n ) o->failed = 1;
+    if ( o->failed || n == 0 ) return !o->failed;
+    if ( n > o->most - o->pos )
+    {
+        o->failed = o->tooBig = 1;
+        return 0;
+    }
+    if ( fwrite( p, 1, n, o->f ) != n ) o->failed = 1;
+    else                                o->pos += n;
     return !o->failed;
 }
 
+/* Back to a place already written, to fill in a header, or on to where the
+ * writing had got to. */
+static void SeekOut( ZipOut *o, uint32_t at )
+{
+    if ( o->failed ) return;
+    if ( PlatSeek( o->f, at ) != 0 ) o->failed = 1;
+    else                             o->pos = at;
+}
 
+
+/* A deflate attempt that would run past 'most' is given up, not failed: the
+ * file is written stored instead, which is no longer than the file and may
+ * still fit.  The rest of the attempt's output is dropped. */
 static int DeflSink( void *user, const uint8_t *data, uint32_t len )
 {
-    return PutBytes( (ZipOut *)user, data, len );
+    ZipOut *o = (ZipOut *)user;
+
+    if ( o->overTry ) return 1;
+    if ( !o->failed && len > o->most - o->pos )
+    {
+        o->overTry = 1;
+        return 1;
+    }
+    return PutBytes( o, data, len );
 }
 
 /* The stored name, in the form a zip holds it. */
@@ -110,6 +147,7 @@ static int CopyStored( ArcCompJob *j, ZipOut *o, FILE *src, uint8_t *buf,
 
     while ( got > 0 )
     {
+        if ( (uint32_t)got > 0xFFFFFFFFUL - total ) { rc = SZ_ERR_TOOBIG; break; }   /* it grew */
         crc = Crc32Update( crc, buf, (uint32_t)got );
         total += (uint32_t)got;
         j->doneBytes += (uint32_t)got;
@@ -139,6 +177,10 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
 
     o.f = f;
     o.failed = 0;
+    o.tooBig = 0;
+    o.overTry = 0;
+    o.pos = 0;
+    o.most = PlatFileMax();
     buf = (uint8_t *)malloc( COMP_IOBUF );
     if ( !buf ) return SZ_ERR_MEMORY;
     if ( DeflCreate( &d ) != SZ_OK ) { free( buf ); return SZ_ERR_MEMORY; }
@@ -147,7 +189,7 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
     {
         CompEntry *e = &j->ents[ j->order[k] ];
         FILE      *src;
-        long       dataStart;
+        uint32_t   dataStart;
         size_t     got;
         int        isText = 0;
 
@@ -158,7 +200,7 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
             break;
         }
 
-        e->offset = (uint32_t)ftell( f );
+        e->offset = o.pos;
 
         if ( e->isDir )
         {
@@ -180,15 +222,19 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
         e->method = ( got == 0 || e->kind == CK_PACKED ) ? 0 : 8;
         e->crc = e->packed = e->realSize = 0;
         WriteLocal( &o, e, name );
-        dataStart = ftell( f );
+        dataStart = o.pos;
 
         if ( e->method == 8 )
         {
             uint32_t crc = Crc32Init(), total = 0;
 
+            o.overTry = 0;
             DeflReset( d, DeflSink, &o );
             while ( got > 0 )
             {
+                /* A file that grew after the scan could pass what an entry's
+                 * 32-bit size holds. */
+                if ( (uint32_t)got > 0xFFFFFFFFUL - total ) { rc = SZ_ERR_TOOBIG; break; }
                 crc = Crc32Update( crc, buf, (uint32_t)got );
                 total += (uint32_t)got;
                 j->doneBytes += (uint32_t)got;
@@ -205,15 +251,19 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
             e->realSize = total;
             e->packed = DeflOutBytes( d );
 
-            if ( rc == SZ_OK && !o.failed && !ferror( src ) && e->packed >= total )
+            if ( rc == SZ_OK && !o.failed && !ferror( src ) &&
+                 ( o.overTry || e->packed >= total ) )
             {
                 /* It did not help: write it again, stored. */
                 j->doneBytes -= total;
-                fseek( f, dataStart, SEEK_SET );
-                fseek( src, 0, SEEK_SET );
+                SeekOut( &o, dataStart );
+                if ( PlatSeek( src, 0 ) != 0 ) rc = SZ_ERR_READ;
                 e->method = 0;
-                rc = CopyStored( j, &o, src, buf, fread( buf, 1, COMP_IOBUF, src ),
-                                 e, (int)k, CompStoredName( j, e ) );
+                if ( rc == SZ_OK )
+                {
+                    rc = CopyStored( j, &o, src, buf, fread( buf, 1, COMP_IOBUF, src ),
+                                     e, (int)k, CompStoredName( j, e ) );
+                }
             }
             else if ( ferror( src ) )
                 rc = SZ_ERR_READ;
@@ -236,10 +286,10 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
 
         /* Now the local header can say what happened. */
         {
-            long end = ftell( f );
-            fseek( f, (long)e->offset, SEEK_SET );
+            uint32_t end = o.pos;
+            SeekOut( &o, e->offset );
             WriteLocal( &o, e, name );
-            fseek( f, end, SEEK_SET );
+            SeekOut( &o, end );
         }
         e->state = CS_DONE;
         j->nFiles++;
@@ -247,12 +297,12 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
         nCentral++;
     }
 
-    if ( rc == SZ_OK && o.failed ) rc = SZ_ERR_WRITE;
+    if ( rc == SZ_OK && o.failed ) rc = o.tooBig ? SZ_ERR_TOOBIG : SZ_ERR_WRITE;
 
     /* The central directory: every entry written, in the same order. */
     if ( rc == SZ_OK )
     {
-        cdStart = (uint32_t)ftell( f );
+        cdStart = o.pos;
         for ( k = 0; k < j->nOrder; k++ )
         {
             CompEntry *e = &j->ents[ j->order[k] ];
@@ -282,7 +332,7 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
             PutBytes( &o, c, 46 );
             PutBytes( &o, name, n );
         }
-        cdSize = (uint32_t)ftell( f ) - cdStart;
+        cdSize = o.pos - cdStart;
         {
             uint8_t z[22];
             ArcPut32( z,      0x06054B50UL );
@@ -295,15 +345,14 @@ int ZipWriteArchive( ArcCompJob *j, FILE *f )
             ArcPut16( z + 20, 0 );
             PutBytes( &o, z, 22 );
         }
-        if ( fflush( f ) != 0 ) o.failed = 1;
-        endPos = (uint32_t)ftell( f );
+        if ( !o.failed && fflush( f ) != 0 ) o.failed = 1;
+        endPos = o.pos;
 
         /* An entry written again as stored was shorter the second time, and
          * what came after it moved up: whatever lies past the end now is
          * left over, and a reader finds the end record by its position. */
-        if ( !o.failed && _chsize( fileno( f ), (long)endPos ) != 0 )
-            o.failed = 1;
-        if ( o.failed ) rc = SZ_ERR_WRITE;
+        if ( !o.failed && PlatTruncate( f, endPos ) != 0 ) o.failed = 1;
+        if ( o.failed ) rc = o.tooBig ? SZ_ERR_TOOBIG : SZ_ERR_WRITE;
         j->outBytes = endPos;
     }
 

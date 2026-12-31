@@ -54,6 +54,7 @@
 #define F5_DIR      0x0001
 #define F5_MTIME    0x0002
 #define F5_CRC      0x0004
+#define F5_UNPUNKNOWN 0x0008  /* the unpacked size field means nothing */
 
 /* Extra-area record types (a file header carries a list of them after the
  * name).  Only the crypt record matters here; the rest are stepped over. */
@@ -93,6 +94,32 @@ static uint32_t BrVint( BRd *b )
         c = *b->p++;
         if ( shift < 32 )
             val |= ( (uint32_t)( c & 0x7F ) ) << shift;
+        shift += 7;
+        if ( !( c & 0x80 ) ) break;
+    }
+    return val;
+}
+
+/* A vint that must fit 32 bits: *big is set when one does not, which BrVint
+ * would quietly have cut short.  Sizes are read with it: one of 4 GB or
+ * more is past what this reader holds, so the archive is SZ_ERR_TOOBIG. */
+static uint32_t BrVintFit( BRd *b, int *big )
+{
+    uint32_t val   = 0;
+    int      shift = 0;
+
+    for ( ;; )
+    {
+        uint8_t c;
+
+        if ( b->p >= b->end ) { b->err = 1; break; }
+        c = *b->p++;
+        if ( shift < 32 )
+        {
+            val |= (uint32_t)( c & 0x7F ) << shift;
+            if ( shift == 28 && ( c & 0x70 ) ) *big = 1;
+        }
+        else if ( c & 0x7F ) *big = 1;
         shift += 7;
         if ( !( c & 0x80 ) ) break;
     }
@@ -233,19 +260,20 @@ static int Rar5OwnTables( void *arc, int n )
  * *hdrOut receives a malloc'd buffer of *headSizeOut bytes holding the header
  * body alone - the same thing the plain path produces, so the walk cannot tell
  * the two apart.  *bodyOut is where the data area starts.  RAR5_BLK_END means
- * a clean end of file.
+ * a clean end of file.  *bodyOut cannot wrap: every byte before it has just
+ * been read, and VOLIO keeps a set under 4 GB.
  */
 #define RAR5_BLK_END  (-1)
 
-static int Rar5ReadBlock( Rar5Archive *z, long pos, uint8_t **hdrOut,
-                          uint32_t *headSizeOut, long *bodyOut )
+static int Rar5ReadBlock( Rar5Archive *z, uint32_t pos, uint8_t **hdrOut,
+                          uint32_t *headSizeOut, uint32_t *bodyOut )
 {
     uint8_t *hdr;
     uint32_t headSize;
     int      vLen;
 
     *hdrOut = NULL;
-    if ( VolSeek( z->c.fp, pos, SEEK_SET ) != 0 ) return RAR5_BLK_END;
+    if ( VolSeek( z->c.fp, pos ) != 0 ) return RAR5_BLK_END;
 
     if ( !z->hdrEncrypted )
     {
@@ -262,7 +290,7 @@ static int Rar5ReadBlock( Rar5Archive *z, long pos, uint8_t **hdrOut,
 
         *hdrOut      = hdr;
         *headSizeOut = headSize;
-        *bodyOut     = pos + 4 + vLen + (long)headSize;
+        *bodyOut     = pos + 4 + (uint32_t)vLen + headSize;
         return SZ_OK;
     }
     else
@@ -270,7 +298,7 @@ static int Rar5ReadBlock( Rar5Archive *z, long pos, uint8_t **hdrOut,
         AesCbcState cbc;
         uint8_t     iv[ R5_IV_LEN ];
         uint8_t    *blk;
-        long        want, padded;
+        uint32_t    want, padded;
         uint32_t    v, shift;
         unsigned    i;
 
@@ -299,8 +327,8 @@ static int Rar5ReadBlock( Rar5Archive *z, long pos, uint8_t **hdrOut,
         if ( headSize == 0 || headSize > 0x100000UL )
         { free( blk ); return SZ_ERR_BADPASS; }
 
-        want   = 4 + vLen + (long)headSize;
-        padded = ( want + 15 ) & ~15L;
+        want   = 4 + (uint32_t)vLen + headSize;
+        padded = ( want + 15 ) & ~15UL;
         {
             uint8_t *nb = (uint8_t *)realloc( blk, (size_t)padded );
             if ( !nb ) { free( blk ); return SZ_ERR_MEMORY; }
@@ -320,7 +348,7 @@ static int Rar5ReadBlock( Rar5Archive *z, long pos, uint8_t **hdrOut,
          * but it is reported as BADPASS all the same, because the only way to
          * reach it with a valid check value is a CRC collision on the check,
          * and "wrong password" is the likelier truth. */
-        if ( Crc32Calc( blk + 4, (uint32_t)( vLen + (long)headSize ) ) !=
+        if ( Crc32Calc( blk + 4, (uint32_t)vLen + headSize ) !=
              ( (uint32_t)blk[0] | ( (uint32_t)blk[1] << 8 ) |
                ( (uint32_t)blk[2] << 16 ) | ( (uint32_t)blk[3] << 24 ) ) )
         { free( blk ); return SZ_ERR_BADPASS; }
@@ -343,7 +371,7 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
 {
     Rar5Archive *z;
     uint8_t      sig[8];
-    long         pos;
+    uint32_t     pos;
     int          vol;
     int          lastSplitAfter = 0;
     int          rc = SZ_OK;
@@ -366,14 +394,15 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
      * header and end block.  See the same loop in RarOpenPw. */
     for ( vol = 0; vol < z->c.volumes && rc == SZ_OK; vol++ )
     {
-        long volBase = VolVolumeStart( z->c.fp, vol );
-        long volEnd  = volBase + VolVolumeLen( z->c.fp, vol );
+        /* No wrap: VolOpenList refuses a set of 4 GB or more. */
+        uint32_t volBase = VolVolumeStart( z->c.fp, vol );
+        uint32_t volEnd  = volBase + VolVolumeLen( z->c.fp, vol );
 
         if ( vol > 0 )
         {
             uint8_t s[8];
 
-            if ( VolSeek( z->c.fp, volBase, SEEK_SET ) != 0 ||
+            if ( VolSeek( z->c.fp, volBase ) != 0 ||
                  VolRead( s, 1, 8, z->c.fp ) != 8 ||
                  memcmp( s, RAR5_SIG, 8 ) != 0 )
             { z->c.volumes = vol; break; }
@@ -387,8 +416,8 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
         uint8_t *hdr;
         BRd      b;
         uint32_t type, flags;
-        long     body;
-        int      brc;
+        uint32_t body;
+        int      brc, big = 0;
 
         if ( pos >= volEnd ) break;          /* this volume is done */
 
@@ -403,7 +432,8 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
         flags = BrVint( &b );
         extraSize = 0;
         if ( flags & H5F_EXTRA ) extraSize = BrVint( &b );  /* extra-area size */
-        if ( flags & H5F_DATA )  dataSize = BrVint( &b );
+        if ( flags & H5F_DATA )  dataSize = BrVintFit( &b, &big );
+        if ( big ) { free( hdr ); rc = SZ_ERR_TOOBIG; break; }
 
         if ( type == H5_ENDARC )   { free( hdr ); break; }
 
@@ -483,10 +513,15 @@ int Rar5OpenPw( const char *path, const char *pw, Rar5Archive **out )
         if ( type == H5_FILE )
         {
             uint32_t fileFlags = BrVint( &b );
-            uint32_t unpSize    = BrVint( &b );
+            uint32_t unpSize    = BrVintFit( &b, &big );
             uint32_t attr       = BrVint( &b );
             uint32_t mtime = 0, dcrc = 0, compInfo, nameLen, hostOS;
             int      hasMtime = 0, hasCrc = 0;
+
+            /* A file of 4 GB or more is refused whole, as 7z does, rather
+             * than listed at its size less 4 GB and failed on its CRC. */
+            if ( big && !( fileFlags & F5_UNPUNKNOWN ) )
+            { free( hdr ); rc = SZ_ERR_TOOBIG; break; }
 
             if ( fileFlags & F5_MTIME ) { mtime = BrU32( &b ); hasMtime = 1; }
             if ( fileFlags & F5_CRC )   { dcrc  = BrU32( &b ); hasCrc = 1; }
@@ -794,7 +829,7 @@ static int Rar5ExtractIndex( Rar5Archive *z, int idx, const char *destDir )
     if ( destDir )
     {
         ArcMakeDirs( outPath, 0 );
-        out = fopen( outPath, "wb" );
+        out = PlatOpen( outPath, "wb" );
         if ( !out ) return SZ_ERR_WRITE;
     }
     else
@@ -832,7 +867,7 @@ static int Rar5ExtractIndex( Rar5Archive *z, int idx, const char *destDir )
             {
                 unsigned int use = toRead;
 
-                if ( written + use > e->size )
+                if ( use > e->size - written )
                     use = (unsigned int)( e->size - written );
 
                 if ( use )
@@ -986,32 +1021,6 @@ int Rar5NeedsPassword( Rar5Archive *r )
 
 #define R5_VINT_MAX     5        /* bytes in a vint of 32 bits              */
 
-/* A vint that must fit 32 bits: *big is set when one does not, which BrVint
- * would quietly have cut short. */
-static uint32_t R5DelVint( BRd *b, int *big )
-{
-    uint32_t val   = 0;
-    int      shift = 0;
-
-    for ( ;; )
-    {
-        uint8_t c;
-
-        if ( b->p >= b->end ) { b->err = 1; break; }
-        c = *b->p++;
-        if ( shift < 32 )
-        {
-            val |= (uint32_t)( c & 0x7F ) << shift;
-            if ( shift == 28 && ( c & 0x70 ) ) *big = 1;
-        }
-        else if ( c & 0x7F )
-            *big = 1;
-        shift += 7;
-        if ( !( c & 0x80 ) ) break;
-    }
-    return val;
-}
-
 static uint32_t R5PutVint( uint8_t *dst, uint32_t v )
 {
     uint32_t n = 0;
@@ -1036,7 +1045,7 @@ static uint32_t R5PutVint( uint8_t *dst, uint32_t v )
  * archive flags and the extra area is carried across as bytes - the volume
  * number, and whatever a later RAR puts there. */
 static int Rar5DelMain( RarDel *d, const uint8_t *hdr, uint32_t headSize,
-                        long pos, long body )
+                        uint32_t pos, uint32_t body )
 {
     Rar5Archive   *z = (Rar5Archive *)d->arc;
     BRd            b, x;
@@ -1048,11 +1057,11 @@ static int Rar5DelMain( RarDel *d, const uint8_t *hdr, uint32_t headSize,
     int            big = 0, rc;
 
     b.p = hdr; b.end = hdr + headSize; b.err = 0;
-    type  = R5DelVint( &b, &big );
-    flags = R5DelVint( &b, &big );
-    if ( flags & H5F_EXTRA ) extraSize = R5DelVint( &b, &big );
-    if ( flags & H5F_DATA )  dataSize  = R5DelVint( &b, &big );
-    arcFlags = R5DelVint( &b, &big );
+    type  = BrVintFit( &b, &big );
+    flags = BrVintFit( &b, &big );
+    if ( flags & H5F_EXTRA ) extraSize = BrVintFit( &b, &big );
+    if ( flags & H5F_DATA )  dataSize  = BrVintFit( &b, &big );
+    arcFlags = BrVintFit( &b, &big );
     if ( b.err || big || extraSize > (uint32_t)( b.end - b.p ) )
         return SZ_ERR_FORMAT;
     mid    = b.p;
@@ -1063,14 +1072,14 @@ static int Rar5DelMain( RarDel *d, const uint8_t *hdr, uint32_t headSize,
     while ( x.p < x.end )
     {
         const uint8_t *recStart = x.p;
-        uint32_t       recSize  = R5DelVint( &x, &big );
+        uint32_t       recSize  = BrVintFit( &x, &big );
         const uint8_t *recEnd;
 
         if ( x.err || big || recSize == 0 ||
              recSize > (uint32_t)( x.end - x.p ) )
             return SZ_ERR_FORMAT;
         recEnd = x.p + recSize;
-        if ( R5DelVint( &x, &big ) == X5M_LOCATOR && !x.err && !loc )
+        if ( BrVintFit( &x, &big ) == X5M_LOCATOR && !x.err && !loc )
         {
             loc    = recStart;
             locEnd = recEnd;
@@ -1144,7 +1153,7 @@ static int Rar5DelMain( RarDel *d, const uint8_t *hdr, uint32_t headSize,
         uint8_t     iv[R5_IV_LEN];
         AesCbcState cbc;
 
-        if ( VolSeek( z->c.fp, pos, SEEK_SET ) != 0 ||
+        if ( VolSeek( z->c.fp, pos ) != 0 ||
              VolRead( iv, 1, R5_IV_LEN, z->c.fp ) != R5_IV_LEN )
             rc = SZ_ERR_READ;
         else if ( AesCbcInit( &cbc, z->hdrKey, 32, iv ) != SZ_OK ||
@@ -1184,7 +1193,7 @@ static int Rar5DelWalk( RarDel *d, const char **why )
 {
     Rar5Archive *z      = (Rar5Archive *)d->arc;
     int          wasEnc = z->hdrEncrypted;
-    long         pos    = 8;
+    uint32_t     pos    = 8;
     int          entry  = 0;
     int          drop   = 0;     /* the blocks passing belong to a deleted file */
     int          broken = 0;     /* a file with data went since the run began   */
@@ -1199,7 +1208,7 @@ static int Rar5DelWalk( RarDel *d, const char **why )
     {
         uint8_t *hdr;
         uint32_t headSize, type, flags, dataSize = 0;
-        long     body, end;
+        uint32_t body, end;
         BRd      b;
         int      big  = 0;
         int      keep = !drop;
@@ -1211,10 +1220,10 @@ static int Rar5DelWalk( RarDel *d, const char **why )
         if ( brc != SZ_OK ) { rc = brc; break; }
 
         b.p = hdr; b.end = hdr + headSize; b.err = 0;
-        type  = R5DelVint( &b, &big );
-        flags = R5DelVint( &b, &big );
-        if ( flags & H5F_EXTRA ) (void)R5DelVint( &b, &big );
-        if ( flags & H5F_DATA )  dataSize = R5DelVint( &b, &big );
+        type  = BrVintFit( &b, &big );
+        flags = BrVintFit( &b, &big );
+        if ( flags & H5F_EXTRA ) (void)BrVintFit( &b, &big );
+        if ( flags & H5F_DATA )  dataSize = BrVintFit( &b, &big );
         if ( b.err ) { free( hdr ); rc = SZ_ERR_FORMAT; break; }
         if ( big )
         {
@@ -1223,9 +1232,9 @@ static int Rar5DelWalk( RarDel *d, const char **why )
             break;
         }
 
-        if ( dataSize > (uint32_t)( 0x7FFFFFFFL - body ) )
+        if ( dataSize > 0xFFFFFFFFUL - body )
         { free( hdr ); rc = SZ_ERR_FORMAT; break; }
-        end = body + (long)dataSize;
+        end = body + dataSize;
         if ( end > d->fileLen ) { free( hdr ); rc = SZ_ERR_READ; break; }
 
         if ( type == H5_ENCRYPT )

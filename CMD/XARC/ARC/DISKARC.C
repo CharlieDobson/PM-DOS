@@ -111,9 +111,10 @@ static uint32_t FirstCluster( const uint8_t *rec )
 /*---- Boot-sector / BPB geometry ------------------------------------------ *
  * Fills 'd' geometry from a 512-byte (or larger) boot buffer and validates
  * it.  Returns SZ_OK if this looks like a FAT12/16 volume, else SZ_ERR_SIG.
- * fileLen is the physical image size (for a light sanity bound).
+ * fileLen is the physical image size (for a light sanity bound), or 0 when
+ * it is not known.
  *-------------------------------------------------------------------------- */
-static int ParseBoot( const uint8_t *bs, long fileLen, DiskArchive *d )
+static int ParseBoot( const uint8_t *bs, uint32_t fileLen, DiskArchive *d )
 {
     uint32_t bps, spc, resv, nfat, rootEnt, spf;
     uint32_t tot16, tot32, total, media;
@@ -158,10 +159,9 @@ static int ParseBoot( const uint8_t *bs, long fileLen, DiskArchive *d )
     else                          return SZ_ERR_SIG;   /* FAT32 / not us */
 
     /* Light physical bound: the image should hold at least the system area
-     * plus one data sector (truncated images are rejected). */
-    if ( fileLen > 0 &&
-         (long)( firstData + spc ) * (long)bps > fileLen )
-        return SZ_ERR_SIG;
+     * plus one data sector (truncated images are rejected).  Divided rather
+     * than multiplied, so it cannot wrap. */
+    if ( fileLen > 0 && firstData + spc > fileLen / bps ) return SZ_ERR_SIG;
 
     d->bytesPerSector    = bps;
     d->sectorsPerCluster = spc;
@@ -183,15 +183,20 @@ int DiskProbe( const char *path )
     FILE         *fp;
     uint8_t       bs[512];
     DiskArchive   tmp;
-    long          fileLen;
+    uint32_t      fileLen;
     int           rc;
 
-    fp = fopen( path, "rb" );
+    fp = PlatOpen( path, "rb" );
     if ( !fp ) return 0;
-    fseek( fp, 0L, SEEK_END );
-    fileLen = ftell( fp );
-    fseek( fp, 0L, SEEK_SET );
-    if ( fread( bs, 1, 512, fp ) != 512 ) { fclose( fp ); return 0; }
+    /* A length of 4 GB or more, or one the system will not give, leaves it
+     * to the boot sector alone: DiskOpen then says why the image will not
+     * open. */
+    if ( PlatLength( fp, &fileLen ) != 0 ) fileLen = 0;
+    if ( PlatSeek( fp, 0 ) != 0 || fread( bs, 1, 512, fp ) != 512 )
+    {
+        fclose( fp );
+        return 0;
+    }
     fclose( fp );
 
     /* The boot sector should begin with a jump (EB xx 90 or E9) and end with
@@ -214,23 +219,24 @@ int DiskProbeBuf( const uint8_t *buf, uint32_t len )
     if ( buf[510] != 0x55 || buf[511] != 0xAA )  return 0;
 
     memset( &tmp, 0, sizeof( tmp ) );
-    return ( ParseBoot( buf, (long)len, &tmp ) == SZ_OK ) ? 1 : 0;
+    return ( ParseBoot( buf, len, &tmp ) == SZ_OK ) ? 1 : 0;
 }
 
 /*---- Sector I/O and FAT lookups ------------------------------------------ */
 
 /* Read 'len' bytes at absolute offset 'off' from whichever source backs this
- * archive (a FILE or an in-memory image). */
-static int ReadRaw( DiskArchive *d, long off, uint32_t len, uint8_t *buf )
+ * archive (a FILE or an in-memory image).  No image runs past FFFFFFFFh, so
+ * neither can a read from one. */
+static int ReadRaw( DiskArchive *d, uint32_t off, uint32_t len, uint8_t *buf )
 {
     if ( d->mem )
     {
-        if ( off < 0 || (uint32_t)off > d->memLen || (uint32_t)off + len > d->memLen )
-            return SZ_ERR_READ;
+        if ( len > d->memLen || off > d->memLen - len ) return SZ_ERR_READ;
         memcpy( buf, d->mem + off, len );
         return SZ_OK;
     }
-    if ( fseek( d->fp, off, SEEK_SET ) != 0 )       return SZ_ERR_READ;
+    if ( len > 0xFFFFFFFFUL - off )                 return SZ_ERR_READ;
+    if ( PlatSeek( d->fp, off ) != 0 )              return SZ_ERR_READ;
     if ( fread( buf, 1, len, d->fp ) != len )       return SZ_ERR_READ;
     return SZ_OK;
 }
@@ -238,9 +244,10 @@ static int ReadRaw( DiskArchive *d, long off, uint32_t len, uint8_t *buf )
 static int ReadSectors( DiskArchive *d, uint32_t sector, uint32_t count,
                         uint8_t *buf )
 {
-    /* past 2 GB the offset would not fit a long, and would wrap */
-    if ( sector > 0x7FFFFFFFUL / d->bytesPerSector ) return SZ_ERR_READ;
-    return ReadRaw( d, (long)sector * (long)d->bytesPerSector,
+    /* past FFFFFFFFh the offset would wrap round to the start of the image */
+    if ( sector > 0xFFFFFFFFUL / d->bytesPerSector ||
+         count > 0xFFFFFFFFUL / d->bytesPerSector ) return SZ_ERR_READ;
+    return ReadRaw( d, sector * d->bytesPerSector,
                     count * d->bytesPerSector, buf );
 }
 
@@ -507,13 +514,13 @@ static void ParseDir( DiskArchive *d, const uint8_t *buf, uint32_t len,
 /* Shared loader: 'd' already has its source (fp or mem) wired up.  Reads and
  * validates the boot sector, loads the FAT, and walks the root directory.
  * On failure the DiskArchive is destroyed and *out left NULL. */
-static int DiskLoad( DiskArchive *d, long imgLen, DiskArchive **out )
+static int DiskLoad( DiskArchive *d, uint32_t imgLen, DiskArchive **out )
 {
     uint8_t        bs[512];
     uint8_t       *rootBuf;
     int            rc;
 
-    if ( ReadRaw( d, 0L, 512, bs ) != SZ_OK ) { DiskClose( d ); return SZ_ERR_READ; }
+    if ( ReadRaw( d, 0, 512, bs ) != SZ_OK ) { DiskClose( d ); return SZ_ERR_READ; }
 
     rc = ParseBoot( bs, imgLen, d );
     if ( rc != SZ_OK ) { DiskClose( d ); return rc; }
@@ -551,18 +558,23 @@ static int DiskLoad( DiskArchive *d, long imgLen, DiskArchive **out )
 int DiskOpen( const char *path, DiskArchive **out )
 {
     DiskArchive *d;
-    long         fileLen;
+    uint32_t     fileLen;
+    int          rc;
 
     *out = NULL;
     d = (DiskArchive *)calloc( 1, sizeof( DiskArchive ) );
     if ( !d ) return SZ_ERR_MEMORY;
 
-    d->fp = fopen( path, "rb" );
+    d->fp = PlatOpen( path, "rb" );
     if ( !d->fp ) { free( d ); return SZ_ERR_OPEN; }
 
-    fseek( d->fp, 0L, SEEK_END );
-    fileLen = ftell( d->fp );
-    fseek( d->fp, 0L, SEEK_SET );
+    /* 4 GB or more, or past what this system can reach: too big to open. */
+    rc = PlatLength( d->fp, &fileLen );
+    if ( rc != 0 )
+    {
+        DiskClose( d );
+        return ( rc > 0 ) ? SZ_ERR_TOOBIG : SZ_ERR_OPEN;
+    }
 
     return DiskLoad( d, fileLen, out );
 }
@@ -582,7 +594,7 @@ int DiskOpenMemory( uint8_t *buf, uint32_t len, int ownBuf,
     d->memLen = len;
     d->ownMem = ownBuf;
 
-    return DiskLoad( d, (long)len, out );
+    return DiskLoad( d, len, out );
 }
 
 int DiskNumEntries( DiskArchive *d )
@@ -638,7 +650,7 @@ static int DiskExtractIndex( DiskArchive *d, int idx, const char *destDir )
     if ( destDir )
     {
         ArcMakeDirs( outPath, 0 );
-        out = fopen( outPath, "wb" );
+        out = PlatOpen( outPath, "wb" );
         if ( !out ) return SZ_ERR_WRITE;
     }
     else
@@ -750,8 +762,10 @@ void DiskClose( DiskArchive *d )
  *===========================================================================*/
 
 /* Byte offset in the image of directory slot 'slot', in the directory that
- * starts at dirCluster (0 = the root), or -1 when the slot is not in it. */
-static long SlotOffset( DiskArchive *d, uint32_t dirCluster, uint32_t slot )
+ * starts at dirCluster (0 = the root), in *off: 0, or -1 when the slot is
+ * not in it. */
+static int SlotOffset( DiskArchive *d, uint32_t dirCluster, uint32_t slot,
+                       uint32_t *off )
 {
     uint32_t byteOff = slot * DIRENT_SIZE;
     uint32_t cluster = dirCluster, sector;
@@ -759,22 +773,29 @@ static long SlotOffset( DiskArchive *d, uint32_t dirCluster, uint32_t slot )
 
     if ( dirCluster == 0 )
     {
-        if ( byteOff + DIRENT_SIZE > d->rootDirSectors * d->bytesPerSector )
-            return -1L;
-        return (long)d->rootDirStart * (long)d->bytesPerSector + (long)byteOff;
+        uint32_t rootBytes = d->rootDirSectors * d->bytesPerSector;
+
+        if ( DIRENT_SIZE > rootBytes || byteOff > rootBytes - DIRENT_SIZE )
+        {
+            return -1;
+        }
+        /* The open read the whole root from here, so this cannot wrap. */
+        *off = d->rootDirStart * d->bytesPerSector + byteOff;
+        return 0;
     }
-    if ( !ClusterValid( d, cluster ) ) return -1L;
+    if ( !ClusterValid( d, cluster ) ) return -1;
     for ( hops = byteOff / d->clusterBytes; hops > 0; hops-- )
     {
         cluster = FatEntry( d, cluster );
-        if ( IsEndCluster( d, cluster ) || !ClusterValid( d, cluster ) )
-            return -1L;
+        if ( IsEndCluster( d, cluster ) || !ClusterValid( d, cluster ) ) return -1;
     }
     sector = ClusterSector( d, cluster );
-    if ( sector > ( 0x7FFFFFFFUL - d->clusterBytes ) / d->bytesPerSector )
-        return -1L;                 /* past 2 GB: a long cannot hold it */
-    return (long)sector * (long)d->bytesPerSector +
-           (long)( byteOff % d->clusterBytes );
+    if ( sector > ( 0xFFFFFFFFUL - d->clusterBytes ) / d->bytesPerSector )
+    {
+        return -1;                  /* past FFFFFFFFh: in no image */
+    }
+    *off = sector * d->bytesPerSector + byteOff % d->clusterBytes;
+    return 0;
 }
 
 /* Set the FAT slot for 'cluster' in the copy in memory, and note which of
@@ -872,12 +893,13 @@ static int FatFlush( DiskArchive *d, const uint8_t *dirty )
     for ( copy = 0; copy < d->numFATs; copy++ )
         for ( sec = 0; sec < d->sectorsPerFAT; sec++ )
         {
-            long at;
+            uint32_t at;
 
             if ( !dirty[sec] ) continue;
-            at = (long)( d->reservedSectors + copy * d->sectorsPerFAT + sec ) *
-                 (long)d->bytesPerSector;
-            if ( fseek( d->fp, at, SEEK_SET ) != 0 ) return SZ_ERR_WRITE;
+            /* 16-bit BPB fields, 4 KB sectors at most: under 1 GB, no wrap. */
+            at = ( d->reservedSectors + copy * d->sectorsPerFAT + sec ) *
+                 d->bytesPerSector;
+            if ( PlatSeek( d->fp, at ) != 0 ) return SZ_ERR_WRITE;
             if ( fwrite( d->fat + sec * d->bytesPerSector, 1,
                          (size_t)d->bytesPerSector, d->fp ) !=
                  (size_t)d->bytesPerSector ) return SZ_ERR_WRITE;
@@ -885,11 +907,11 @@ static int FatFlush( DiskArchive *d, const uint8_t *dirty )
     return ( fflush( d->fp ) == 0 ) ? SZ_OK : SZ_ERR_WRITE;
 }
 
-static int MarkDeleted( DiskArchive *d, long off )
+static int MarkDeleted( DiskArchive *d, uint32_t off )
 {
     static const uint8_t gone = 0xE5;
 
-    if ( fseek( d->fp, off, SEEK_SET ) != 0 ) return SZ_ERR_WRITE;
+    if ( PlatSeek( d->fp, off ) != 0 ) return SZ_ERR_WRITE;
     if ( fwrite( &gone, 1, 1, d->fp ) != 1 ) return SZ_ERR_WRITE;
     return SZ_OK;
 }
@@ -899,13 +921,12 @@ static int DeleteOne( DiskArchive *d, const DiskEntry *e, uint8_t *dirty )
 {
     uint8_t       rec[DIRENT_SIZE], lfn[DIRENT_SIZE];
     uint8_t       sum;
-    long          off;
+    uint32_t      off;
     uint32_t      cluster, slot;
     unsigned      seq, guard;
     int           rc;
 
-    off = SlotOffset( d, e->dirCluster, e->slot );
-    if ( off < 0 ) return SZ_ERR_FORMAT;
+    if ( SlotOffset( d, e->dirCluster, e->slot, &off ) != 0 ) return SZ_ERR_FORMAT;
     rc = ReadRaw( d, off, DIRENT_SIZE, rec );
     if ( rc != SZ_OK ) return rc;
     if ( rec[0] == 0x00 || rec[0] == 0xE5 || rec[0x0B] == ATTR_LFN ||
@@ -924,8 +945,8 @@ static int DeleteOne( DiskArchive *d, const DiskEntry *e, uint8_t *dirty )
     for ( slot = e->slot, seq = 1; slot > 0 && seq <= 20; seq++ )
     {
         slot--;
-        off = SlotOffset( d, e->dirCluster, slot );
-        if ( off < 0 || ReadRaw( d, off, DIRENT_SIZE, lfn ) != SZ_OK ) break;
+        if ( SlotOffset( d, e->dirCluster, slot, &off ) != 0 ||
+             ReadRaw( d, off, DIRENT_SIZE, lfn ) != SZ_OK ) break;
         if ( lfn[0x0B] != ATTR_LFN || lfn[0] == 0xE5 || lfn[0x0D] != sum ||
              (uint32_t)( lfn[0] & 0x1F ) != seq ) break;
         rc = MarkDeleted( d, off );
@@ -978,10 +999,10 @@ int DiskDeleteWrite( DiskArchive *d, const uint8_t *del, const char *path,
 
     /* Read and written through one handle from here on. */
     fclose( d->fp );
-    d->fp = fopen( path, "r+b" );
+    d->fp = PlatOpen( path, "r+b" );
     if ( !d->fp )
     {
-        d->fp = fopen( path, "rb" );
+        d->fp = PlatOpen( path, "rb" );
         return SZ_ERR_WRITE;
     }
 

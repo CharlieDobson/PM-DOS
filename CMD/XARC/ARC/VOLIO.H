@@ -33,7 +33,9 @@ typedef struct VolFile VolFile;
 /* Open path as a stream.  If it names one volume of a .NNN set the whole set
  * is joined, starting from .001 even when a later volume was the one named;
  * anything else opens as itself and behaves exactly as the single file did.
- * SZ_OK, or SZ_ERR_OPEN when the named file cannot be read. */
+ * SZ_OK, SZ_ERR_OPEN when the named file cannot be read, or SZ_ERR_TOOBIG
+ * when it - or the set - is 4 GB or more, or past what PlatFileMax says this
+ * system can reach. */
 int    VolOpen( const char *path, VolFile **out );
 void   VolClose( VolFile *v );
 
@@ -41,12 +43,23 @@ void   VolClose( VolFile *v );
  * run across volume joins transparently. */
 uint32_t VolRead( void *buf, uint32_t size, uint32_t count, VolFile *v );
 
-/* SEEK_SET / SEEK_CUR / SEEK_END over the joined stream.  0 on success. */
-int    VolSeek( VolFile *v, long off, int whence );
-long   VolTell( VolFile *v );
+/* POSITIONS ARE UNSIGNED 32 BITS: 0 to FFFFFFFFh, so a stream of up to 4 GB
+ * - 1, which is what a zip without Zip64 and FAT32 both allow.  A set whose
+ * volumes add up to 4 GB or more is refused at the open with SZ_ERR_TOOBIG
+ * rather than wrapping.  Every sum of a position and a length has to be
+ * tested for wrapping past FFFFFFFFh before it is used: write "len > size ||
+ * at > size - len", never "at + len > size".
+ *
+ * VolSeek goes to an absolute position, VolSkip moves forward from where the
+ * stream is, and either may go past the end, as fseek may; 0, or -1 when the
+ * position would pass FFFFFFFFh.  There is no backward or from-the-end form:
+ * VolSize gives the length to count from. */
+int      VolSeek( VolFile *v, uint32_t pos );
+int      VolSkip( VolFile *v, uint32_t n );
+uint32_t VolTell( VolFile *v );
 
 /* Total bytes across every volume found. */
-long   VolSize( VolFile *v );
+uint32_t VolSize( VolFile *v );
 
 /* How many volumes were joined.  1 means an ordinary single file - callers
  * use this to decide whether a short read is a TRUNCATED archive or a MISSING
@@ -73,8 +86,8 @@ int    VolRarNextName( const char *cur, char *buf, int buflen );
 int    VolOpenList( const char *const *paths, int n, VolFile **out );
 
 /* Logical offset at which volume i begins, and its length. */
-long   VolVolumeStart( VolFile *v, int i );
-long   VolVolumeLen( VolFile *v, int i );
+uint32_t VolVolumeStart( VolFile *v, int i );
+uint32_t VolVolumeLen( VolFile *v, int i );
 
 /* fgetc over the joined stream: EOF (-1) at the end, and across a join the
  * next volume's first byte rather than an EOF.  The zip decoders pull a byte

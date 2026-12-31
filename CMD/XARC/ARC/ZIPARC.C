@@ -17,7 +17,7 @@
 
 #include "ziparc.h"
 #include "arccryp.h"    /* ZipCrypto + WinZip AES */
-#include "platform.h"   /* SetFileDosMTime */
+#include "platform.h"   /* SetFileDosMTime, PlatOpen */
 #include "volio.h"      /* .zip.001/.002/... joined into one stream */
 #include "crc32.h"
 #include "inflate.h"    /* the deflate decoder, shared with MSZIPDEC.C */
@@ -70,7 +70,7 @@ typedef struct {
     HmacSha1Ctx   mac;
     uint32_t      nproc;        /* ciphertext bytes seen; see CiphFinish */
     uint32_t      dataLen;      /* the packed data, cipher overhead removed */
-    long          dataStart;    /* where it starts (ZipOpenData)            */
+    uint32_t      dataStart;    /* where it starts (ZipOpenData)            */
 } ZipCipher;
 
 static void CiphDecrypt( ZipCipher *c, uint8_t *buf, uint32_t len )
@@ -123,7 +123,7 @@ typedef struct {
     uint16_t diskStart;
     uint16_t intAttr;
     uint32_t extAttr;
-    int32_t  localOffset;
+    uint32_t localOffset;
 } CentralHdr;
 
 typedef struct {
@@ -216,7 +216,7 @@ static int OutWrite( OutBuf *o, const uint8_t *p, unsigned int n )
     }
     if ( o->mem )                            /* memory sink (.imz unwrap)  */
     {
-        if ( o->memPos + n > o->memCap )
+        if ( n > o->memCap - o->memPos )     /* memPos never passes memCap */
         {
             o->rc = SZ_ERR_WRITE;
             return -1;
@@ -517,13 +517,15 @@ edone:
  * ~5 MB for every zip opened, however few files it holds. */
 struct ZipArchive {
     VolFile *fp;
-    long     bias;                          /* SFX stub offset bias         */
+    uint32_t bias;                          /* SFX stub offset bias         */
+    int      biasBack;                      /* 1: bias is taken off offsets
+                                               instead; see ZipOpen         */
     int      numEntries;
     ZipEntry      *entries;                 /* public: name/size/crc/isDir  */
     uint32_t      *compSize;                /* extraction metadata          */
     unsigned int  *method;
     unsigned int  *flags;
-    long          *localOffset;
+    uint32_t      *localOffset;
     char          *comment;                 /* EOCD comment, NULL if none   */
 
     /* WinZip AES, per entry.  strength is 0 for an entry that is not AES -
@@ -540,17 +542,55 @@ struct ZipArchive {
     int            havePw;
 };
 
+/* Where an offset the archive stores lies in the file: the offset moved by
+ * the bias.  -1 when that would be before the start of the file or past
+ * 4 GB - 1, which no part of an archive can be. */
+static int ZipFilePos( const ZipArchive *z, uint32_t stored, uint32_t *pos )
+{
+    if ( z->biasBack )
+    {
+        if ( stored < z->bias ) return -1;
+        *pos = stored - z->bias;
+    }
+    else
+    {
+        if ( z->bias > 0xFFFFFFFFUL - stored ) return -1;
+        *pos = stored + z->bias;
+    }
+    return 0;
+}
+
+/* And the other way, for the delete writer: the offset to store for a place
+ * in a new archive with the same bias.  -1 when that offset would be below
+ * 0 or past what 32 bits hold. */
+static int ZipStoredPos( const ZipArchive *z, uint32_t pos, uint32_t *stored )
+{
+    if ( z->biasBack )
+    {
+        if ( z->bias > 0xFFFFFFFFUL - pos ) return -1;
+        *stored = pos + z->bias;
+    }
+    else
+    {
+        if ( pos < z->bias ) return -1;
+        *stored = pos - z->bias;
+    }
+    return 0;
+}
+
 /* The zip's own comment: the bytes after the end-of-central-directory record,
  * which is the one place a zip keeps free text.  Read here rather than in
  * FindEndRec because FindEndRec runs on files that turn out not to be zips at
  * all, and it has no business allocating for those.  A comment of zero length
  * stays NULL, which is what "no comment" means to the caller. */
-static void ZipReadComment( ZipArchive *z, long eocdPos, uint16_t len )
+static void ZipReadComment( ZipArchive *z, uint32_t eocdPos, uint16_t len )
 {
     if ( !len ) return;
     z->comment = (char *)malloc( (size_t)len + 1 );
     if ( !z->comment ) return;                     /* best effort, like names */
-    if ( VolSeek( z->fp, eocdPos + (long)sizeof( EndRec ), SEEK_SET ) != 0 ||
+    /* FindEndRec found the record and the comment inside the file, so the
+     * sum cannot wrap. */
+    if ( VolSeek( z->fp, eocdPos + (uint32_t)sizeof( EndRec ) ) != 0 ||
          VolRead( z->comment, 1, len, z->fp ) != len )
     { free( z->comment ); z->comment = NULL; return; }
     z->comment[len] = '\0';
@@ -600,7 +640,7 @@ static int ZipAllocTables( ZipArchive *z, unsigned n )
     z->compSize    = (uint32_t *)calloc( n, sizeof( uint32_t ) );
     z->method      = (unsigned int *)calloc( n, sizeof( unsigned int ) );
     z->flags       = (unsigned int *)calloc( n, sizeof( unsigned int ) );
-    z->localOffset = (long *)calloc( n, sizeof( long ) );
+    z->localOffset = (uint32_t *)calloc( n, sizeof( uint32_t ) );
     z->aesStrength = (uint8_t *)calloc( n, sizeof( uint8_t ) );
     z->aesVer      = (uint8_t *)calloc( n, sizeof( uint8_t ) );
     return ( z->entries && z->compSize && z->method &&
@@ -717,19 +757,23 @@ static int CiphBegin( ZipArchive *z, int idx, ZipCipher *ciph )
  *--------------------------------------------------------------------------*/
 static int CiphFinish( ZipArchive *z, ZipCipher *ciph )
 {
-    long     dataStart = ciph->dataStart;
+    uint32_t dataStart = ciph->dataStart;
     uint32_t dataLen   = ciph->dataLen;
     uint8_t tag[20], want[ AES_AUTH_LEN ], buf[512];
 
     if ( ciph->kind != CIPH_AES )
         return SZ_OK;
 
+    /* Data that would run past 4 GB - 1 runs past the end of the file.
+     * Tested once here: nproc is never more than dataLen, so neither sum
+     * below can wrap after it. */
+    if ( dataLen > 0xFFFFFFFFUL - dataStart ) return SZ_ERR_READ;
+
     if ( ciph->nproc < dataLen )
     {
         uint32_t left = dataLen - ciph->nproc;
 
-        if ( VolSeek( z->fp, dataStart + (long)ciph->nproc, SEEK_SET ) != 0 )
-            return SZ_ERR_READ;
+        if ( VolSeek( z->fp, dataStart + ciph->nproc ) != 0 ) return SZ_ERR_READ;
         while ( left )
         {
             unsigned int n = ( left > sizeof( buf ) )
@@ -741,8 +785,7 @@ static int CiphFinish( ZipArchive *z, ZipCipher *ciph )
         }
     }
 
-    if ( VolSeek( z->fp, dataStart + (long)dataLen, SEEK_SET ) != 0 )
-        return SZ_ERR_READ;
+    if ( VolSeek( z->fp, dataStart + dataLen ) != 0 ) return SZ_ERR_READ;
     if ( VolRead( want, 1, AES_AUTH_LEN, z->fp ) != AES_AUTH_LEN )
         return SZ_ERR_READ;
 
@@ -766,17 +809,16 @@ static int CiphFinish( ZipArchive *z, ZipCipher *ciph )
  * the common case, not the rare one.  Reading the tail once and scanning it in
  * memory is what SzFindStartHeader in SZARC.C already does for the 7z
  * signature; this now matches it. */
-#define ZIP_EOCD_WINDOW 65556L      /* furthest back the record can start */
+#define ZIP_EOCD_WINDOW 65556UL     /* furthest back the record can start */
 
-static int FindEndRec( VolFile *fp, EndRec *er, long *eocdPos )
+static int FindEndRec( VolFile *fp, EndRec *er, uint32_t *eocdPos )
 {
     uint8_t       *buf;
-    long           fileLen, base, want, got, i;
+    uint32_t       fileLen, base, want, got, left, i;
     int            rc = SZ_ERR_SIG;
 
-    VolSeek( fp, 0L, SEEK_END );
-    fileLen = VolTell( fp );
-    if ( fileLen < (long)sizeof( EndRec ) ) return SZ_ERR_SIG;
+    fileLen = VolSize( fp );
+    if ( fileLen < (uint32_t)sizeof( EndRec ) ) return SZ_ERR_SIG;
 
     want = ( fileLen < ZIP_EOCD_WINDOW ) ? fileLen : ZIP_EOCD_WINDOW;
     base = fileLen - want;
@@ -784,19 +826,28 @@ static int FindEndRec( VolFile *fp, EndRec *er, long *eocdPos )
     buf = (uint8_t *)malloc( (size_t)want );
     if ( !buf ) return SZ_ERR_MEMORY;
 
-    if ( VolSeek( fp, base, SEEK_SET ) != 0 ) { free( buf ); return SZ_ERR_READ; }
-    got = (long)VolRead( buf, 1, (size_t)want, fp );
+    if ( VolSeek( fp, base ) != 0 ) { free( buf ); return SZ_ERR_READ; }
+    got = VolRead( buf, 1, want, fp );
 
     /* Highest candidate first, so a comment that happens to contain the
-     * signature cannot mask the real record - same order as the old walk. */
-    for ( i = got - (long)sizeof( EndRec ); i >= 0L; i-- )
+     * signature cannot mask the real record - same order as the old walk.
+     * 'left' counts the places still to try, so the walk ends at 0 without
+     * an unsigned index going below it. */
+    left = ( got < (uint32_t)sizeof( EndRec ) )
+         ? 0 : got - (uint32_t)sizeof( EndRec ) + 1;
+    for ( ; left > 0; left-- )
     {
+        i = left - 1;
         if ( buf[i]=='P' && buf[i+1]=='K' && buf[i+2]==5 && buf[i+3]==6 )
         {
             EndRec cand;
             memcpy( &cand, buf + i, sizeof( EndRec ) );
+            /* The record and its comment end the file exactly.  Measured
+             * back from the end, which the record lies inside, so nothing
+             * can wrap. */
             if ( cand.sig == SIG_END &&
-                 base + i + (long)sizeof( EndRec ) + cand.commentLen == fileLen )
+                 fileLen - ( base + i + (uint32_t)sizeof( EndRec ) ) ==
+                 cand.commentLen )
             {
                 *er      = cand;
                 *eocdPos = base + i;
@@ -817,7 +868,7 @@ int ZipOpen( const char *path, ZipArchive **out )
     EndRec      er;
     CentralHdr  ch;
     char        fname[SZ_MAX_NAME];
-    long        eocdPos, resumePos;
+    uint32_t    eocdPos, resumePos, cdPos, skip;
     unsigned    i;
     int         rc;
 
@@ -845,11 +896,13 @@ int ZipOpen( const char *path, ZipArchive **out )
         {
             uint8_t lfh[4];
 
-            if ( VolSeek( z->fp, 0L, SEEK_SET ) == 0 &&
+            if ( VolSeek( z->fp, 0 ) == 0 &&
                  VolRead( lfh, 1, 4, z->fp ) == 4 &&
                  lfh[0] == 0x50 && lfh[1] == 0x4B &&
                  lfh[2] == 0x03 && lfh[3] == 0x04 )
+            {
                 rc = SZ_ERR_VOLUME;
+            }
         }
         ZipClose( z ); return rc;
     }
@@ -867,10 +920,16 @@ int ZipOpen( const char *path, ZipArchive **out )
 
     /* A self-extracting EXE prefixes the archive with a stub, so stored
      * offsets are short by its size; the central directory ends where the
-     * EOCD begins, giving the bias to add to every offset. */
-    z->bias = ( eocdPos - (long)er.dirSize ) - (long)er.dirOffset;
+     * EOCD begins, giving the bias to add to every offset.  Offsets can
+     * also be too HIGH - counted from the start of a stub that has since
+     * been cut off - and then the bias is taken off them instead
+     * (biasBack): an unsigned bias cannot be negative. */
+    if ( er.dirSize > eocdPos ) { ZipClose( z ); return SZ_ERR_FORMAT; }
+    cdPos       = eocdPos - er.dirSize;
+    z->biasBack = ( cdPos < er.dirOffset );
+    z->bias     = z->biasBack ? er.dirOffset - cdPos : cdPos - er.dirOffset;
 
-    if ( VolSeek( z->fp, (long)er.dirOffset + z->bias, SEEK_SET ) != 0 )
+    if ( VolSeek( z->fp, cdPos ) != 0 )
     { ZipClose( z ); return SZ_ERR_FORMAT; }
 
     z->numEntries = 0;
@@ -891,9 +950,13 @@ int ZipOpen( const char *path, ZipArchive **out )
         if ( VolRead( fname, 1, fnLen, z->fp ) != fnLen )
         { ZipClose( z ); return SZ_ERR_READ; }
         fname[fnLen] = '\0';
-        /* skip any of the field we clamped, plus extra + comment */
-        resumePos = VolTell( z->fp ) + (long)( ch.fnLen - fnLen ) +
-                    (long)ch.extraLen + (long)ch.commentLen;
+        /* skip any of the field we clamped, plus extra + comment - a record
+         * that would run past 4 GB - 1 runs past the end of the file */
+        skip = (uint32_t)( ch.fnLen - fnLen ) + ch.extraLen + ch.commentLen;
+        resumePos = VolTell( z->fp );
+        if ( skip > 0xFFFFFFFFUL - resumePos )
+        { ZipClose( z ); return SZ_ERR_FORMAT; }
+        resumePos += skip;
 
         /* The extra field used to be skipped wholesale.  It cannot be any
          * more: a WinZip AES entry keeps its REAL compression method in there,
@@ -908,9 +971,10 @@ int ZipOpen( const char *path, ZipArchive **out )
             uint8_t ex[ 512 ];
             unsigned int exLen = ( ch.extraLen < sizeof( ex ) )
                                ? ch.extraLen : (unsigned int)sizeof( ex );
-            long  exPos = VolTell( z->fp ) + (long)( ch.fnLen - fnLen );
+            /* short of resumePos, so the sum cannot wrap */
+            uint32_t exPos = VolTell( z->fp ) + (uint32_t)( ch.fnLen - fnLen );
 
-            if ( VolSeek( z->fp, exPos, SEEK_SET ) == 0 &&
+            if ( VolSeek( z->fp, exPos ) == 0 &&
                  VolRead( ex, 1, exLen, z->fp ) == exLen )
             {
                 unsigned int p = 0;
@@ -992,7 +1056,7 @@ int ZipOpen( const char *path, ZipArchive **out )
         z->localOffset[z->numEntries] = ch.localOffset;
         z->numEntries++;
 
-        VolSeek( z->fp, resumePos, SEEK_SET );
+        VolSeek( z->fp, resumePos );
     }
 
     *out = z;
@@ -1026,19 +1090,20 @@ const ZipEntry *ZipGetEntry( ZipArchive *z, int index )
 static int ZipOpenData( ZipArchive *z, int idx, ZipCipher *ciph )
 {
     LocalHdr lh;
+    uint32_t at;
     int      rc;
 
     if ( z->method[idx] != METHOD_STORE &&
          z->method[idx] != METHOD_DEFLATE &&
          z->method[idx] != METHOD_IMPLODE )               return SZ_ERR_UNSUPPORTED;
-    if ( VolSeek( z->fp, z->localOffset[idx] + z->bias, SEEK_SET ) != 0 )
-        return SZ_ERR_READ;
+    if ( ZipFilePos( z, z->localOffset[idx], &at ) != 0 ) return SZ_ERR_READ;
+    if ( VolSeek( z->fp, at ) != 0 )                      return SZ_ERR_READ;
     if ( VolRead( &lh, sizeof( LocalHdr ), 1, z->fp ) != 1 )
         return SZ_ERR_READ;
     if ( lh.sig != SIG_LOCAL )
         return SZ_ERR_FORMAT;
-    if ( VolSeek( z->fp, (long)lh.fnLen + (long)lh.extraLen, SEEK_CUR ) != 0 )
-        return SZ_ERR_READ;
+    if ( VolSkip( z->fp, (uint32_t)lh.fnLen + lh.extraLen ) != 0 )
+    { return SZ_ERR_READ; }
     rc = CiphBegin( z, idx, ciph );
     if ( rc == SZ_OK ) ciph->dataStart = VolTell( z->fp );
     return rc;
@@ -1133,7 +1198,7 @@ static int ZipExtractIndex( ZipArchive *z, int idx, const char *destDir )
     if ( destDir )
     {
         ArcMakeDirs( outPath, 0 );
-        out = fopen( outPath, "wb" );
+        out = PlatOpen( outPath, "wb" );
         if ( !out ) return SZ_ERR_WRITE;
     }
 
@@ -1290,8 +1355,8 @@ int ZipNeedsPassword( ZipArchive *z )
 #define ZDEL_BUF  32768U
 
 typedef struct {
-    long off;                   /* local header offset, as stored */
-    int  idx;                   /* the entry                      */
+    uint32_t off;               /* local header offset, as stored */
+    int      idx;               /* the entry                      */
 } ZipSpan;
 
 static int SpanCmp( const void *pa, const void *pb )
@@ -1318,11 +1383,11 @@ static int ZipDelTick( ZipDelProg *zp, int index, int count, const char *name )
 }
 
 /* Copy 'len' bytes from 'from' in the archive to the end of 'out'. */
-static int ZipCopyRange( ZipArchive *z, long from, uint32_t len, FILE *out,
+static int ZipCopyRange( ZipArchive *z, uint32_t from, uint32_t len, FILE *out,
                          uint8_t *buf, ZipDelProg *zp, int index, int count,
                          const char *name )
 {
-    if ( VolSeek( z->fp, from, SEEK_SET ) != 0 ) return SZ_ERR_READ;
+    if ( VolSeek( z->fp, from ) != 0 ) return SZ_ERR_READ;
     while ( len > 0 )
     {
         uint32_t part = ( len > ZDEL_BUF ) ? ZDEL_BUF : len;
@@ -1344,9 +1409,9 @@ int ZipDeleteWrite( ZipArchive *z, const uint8_t *del, FILE *out,
     ZipDelProg  zp;
     ZipSpan    *spans = NULL;
     uint8_t    *cdir = NULL, *buf = NULL;
-    long       *newOff = NULL;
+    uint32_t   *newOff = NULL;
     uint32_t   *recPos = NULL;
-    long        eocdPos, cdStart, first, outPos;
+    uint32_t    eocdPos, cdStart, first, outPos, newDir;
     uint32_t    pos, cdOutSize;
     int         n = z->numEntries, kept = 0, done = 0, i, k, rc;
     uint8_t     eocd[22];
@@ -1362,20 +1427,20 @@ int ZipDeleteWrite( ZipArchive *z, const uint8_t *del, FILE *out,
     rc = FindEndRec( z->fp, &er, &eocdPos );
     if ( rc != SZ_OK ) return rc;
     if ( (int)er.entriesTotal != n ) return SZ_ERR_FORMAT;
-    cdStart = (long)er.dirOffset + z->bias;
+    if ( ZipFilePos( z, er.dirOffset, &cdStart ) != 0 ) return SZ_ERR_READ;
 
     rc = SZ_ERR_MEMORY;
     cdir   = (uint8_t *)malloc( er.dirSize ? (size_t)er.dirSize : 1 );
     buf    = (uint8_t *)malloc( ZDEL_BUF );
     spans  = (ZipSpan *)malloc( sizeof( ZipSpan ) * ( n ? n : 1 ) );
-    newOff = (long *)malloc( sizeof( long ) * ( n ? n : 1 ) );
+    newOff = (uint32_t *)malloc( sizeof( uint32_t ) * ( n ? n : 1 ) );
     recPos = (uint32_t *)malloc( sizeof( uint32_t ) * ( n ? n : 1 ) );
     if ( !cdir || !buf || !spans || !newOff || !recPos ) goto done;
 
     /* The central directory again, whole and raw: the records kept go out
      * with only their offset changed. */
     rc = SZ_ERR_READ;
-    if ( VolSeek( z->fp, cdStart, SEEK_SET ) != 0 ) goto done;
+    if ( VolSeek( z->fp, cdStart ) != 0 ) goto done;
     if ( VolRead( cdir, 1, er.dirSize, z->fp ) != er.dirSize ) goto done;
 
     rc = SZ_ERR_FORMAT;
@@ -1388,7 +1453,7 @@ int ZipDeleteWrite( ZipArchive *z, const uint8_t *del, FILE *out,
                  ArcGet16( cdir + pos + 32 );
         if ( recLen > er.dirSize - pos ) goto done;
         recPos[i]    = pos;
-        spans[i].off = (long)ArcGet32( cdir + pos + 42 );
+        spans[i].off = ArcGet32( cdir + pos + 42 );
         spans[i].idx = i;
         pos += recLen;
     }
@@ -1397,40 +1462,52 @@ int ZipDeleteWrite( ZipArchive *z, const uint8_t *del, FILE *out,
     /* Work to do: the bytes of every entry kept. */
     for ( k = 0; k < n; k++ )
     {
-        long end = ( k + 1 < n ) ? spans[k + 1].off : (long)er.dirOffset;
+        uint32_t end = ( k + 1 < n ) ? spans[k + 1].off : er.dirOffset;
         if ( end < spans[k].off ) goto done;
         if ( !del[spans[k].idx] )
         {
             kept++;
-            zp.totalBytes += (uint32_t)( end - spans[k].off );
+            zp.totalBytes += end - spans[k].off;
         }
     }
 
-    /* The stub, or whatever else sits in front of the first entry. */
-    first = ( n > 0 ) ? spans[0].off + z->bias : cdStart;
-    if ( first < 0 ) goto done;
-    zp.totalBytes += (uint32_t)first + er.commentLen;
-    rc = ZipCopyRange( z, 0L, (uint32_t)first, out, buf, &zp, 0, kept, "" );
+    /* The stub, or whatever else sits in front of the first entry.  The
+     * spans are in order, so when the first lies inside the file they all
+     * do. */
+    first = cdStart;
+    if ( n > 0 && ZipFilePos( z, spans[0].off, &first ) != 0 ) goto done;
+    zp.totalBytes += first + er.commentLen;
+    rc = ZipCopyRange( z, 0, first, out, buf, &zp, 0, kept, "" );
     if ( rc != SZ_OK ) goto done;
     outPos = first;
 
-    /* The entries kept, in the order they lie in the file. */
+    /* The entries kept, in the order they lie in the file.  outPos counts
+     * every byte written from here to the end, and the new archive is
+     * refused before it would pass 4 GB - 1, which is as far as a zip
+     * without Zip64 can address.  (Taking entries out cannot make it longer
+     * than the old one; the count makes sure.) */
     for ( k = 0; k < n; k++ )
     {
-        int  idx = spans[k].idx;
-        long end = ( k + 1 < n ) ? spans[k + 1].off : (long)er.dirOffset;
+        int      idx = spans[k].idx;
+        uint32_t end = ( k + 1 < n ) ? spans[k + 1].off : er.dirOffset;
+        uint32_t from, len = end - spans[k].off;
 
         if ( del[idx] ) continue;
-        newOff[idx] = outPos - z->bias;
-        rc = ZipCopyRange( z, spans[k].off + z->bias,
-                           (uint32_t)( end - spans[k].off ), out, buf, &zp,
+        rc = SZ_ERR_FORMAT;
+        if ( ZipFilePos( z, spans[k].off, &from ) != 0 ) goto done;
+        rc = SZ_ERR_TOOBIG;
+        if ( len > 0xFFFFFFFFUL - outPos ) goto done;
+        if ( ZipStoredPos( z, outPos, &newOff[idx] ) != 0 ) goto done;
+        rc = ZipCopyRange( z, from, len, out, buf, &zp,
                            done, kept, z->entries[idx].name );
         if ( rc != SZ_OK ) goto done;
-        outPos += end - spans[k].off;
+        outPos += len;
         done++;
     }
 
     /* The new central directory, in the old one's order. */
+    rc = SZ_ERR_TOOBIG;
+    if ( ZipStoredPos( z, outPos, &newDir ) != 0 ) goto done;
     rc = SZ_ERR_WRITE;
     cdOutSize = 0;
     for ( i = 0; i < n; i++ )
@@ -1440,24 +1517,32 @@ int ZipDeleteWrite( ZipArchive *z, const uint8_t *del, FILE *out,
                         ArcGet16( rec + 32 );
 
         if ( del[i] ) continue;
-        ArcPut32( rec + 42, (uint32_t)newOff[i] );
+        if ( recLen > 0xFFFFFFFFUL - outPos ) { rc = SZ_ERR_TOOBIG; goto done; }
+        ArcPut32( rec + 42, newOff[i] );
         if ( fwrite( rec, 1, (size_t)recLen, out ) != (size_t)recLen ) goto done;
+        outPos    += recLen;
         cdOutSize += recLen;
     }
 
     /* And the end record, with the comment the archive already had. */
+    if ( (uint32_t)sizeof( eocd ) + er.commentLen > 0xFFFFFFFFUL - outPos )
+    { rc = SZ_ERR_TOOBIG; goto done; }
     memset( eocd, 0, sizeof( eocd ) );
     ArcPut32( eocd, SIG_END );
     ArcPut16( eocd + 8, (uint32_t)kept );
     ArcPut16( eocd + 10, (uint32_t)kept );
     ArcPut32( eocd + 12, cdOutSize );
-    ArcPut32( eocd + 16, (uint32_t)( outPos - z->bias ) );
+    ArcPut32( eocd + 16, newDir );
     ArcPut16( eocd + 20, er.commentLen );
     if ( fwrite( eocd, 1, sizeof( eocd ), out ) != sizeof( eocd ) ) goto done;
     rc = SZ_OK;
+    /* FindEndRec found the comment inside the file: eocdPos + 22 cannot
+     * wrap. */
     if ( er.commentLen )
+    {
         rc = ZipCopyRange( z, eocdPos + 22, er.commentLen, out, buf, &zp,
                            kept, kept, "" );
+    }
 
 done:
     free( cdir );

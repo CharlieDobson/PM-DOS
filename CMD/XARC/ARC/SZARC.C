@@ -12,7 +12,7 @@
 #include "lzmadec.h"
 #include "crc32.h"
 #include "arccryp.h"    /* AES-256-CBC + the 7z key derivation */
-#include "platform.h"   /* SetFileMTime */
+#include "platform.h"   /* SetFileMTime, PlatOpen, PlatSeek, PlatFileMax */
 #include "volio.h"      /* .7z.001/.002/... joined into one stream */
 #include "arccompi.h"   /* k7z ids, HBuf, SzwOut, SzwFinish: deleting writes */
 #include "lzmaenc.h"    /* and can compress a folder again */
@@ -151,7 +151,9 @@ struct SzArchive {
      * (SZ_MAX_PACKSTREAMS and SZ_MAX_FOLDERS are only the refusal limits):
      * at their limits they came to 216 KB for every archive opened, which
      * nearly always has one to four folders.  packOffset points into the
-     * block packSizes owns. */
+     * block packSizes owns.  ReadPackInfo makes sure that baseOffset +
+     * packOffset[i] + packSizes[i] is never past 4 GB - 1, so the sums
+     * where the streams are read need no test of their own. */
     uint32_t  packPos;
     uint32_t  numPackStreams;
     uint32_t *packSizes;
@@ -389,7 +391,7 @@ static int ReadPackInfo( ParseState *ps )
     CRdr      *r = &ps->rd;
     SzArchive *a = ps->a;
     uint8_t    id;
-    uint32_t   off;
+    uint32_t   off, room;
     unsigned   i;
     int        rc;
 
@@ -424,10 +426,17 @@ static int ReadPackInfo( ParseState *ps )
     if ( id != k7zEnd )
         return SZ_ERR_FORMAT;
 
-    off = a->packPos;
+    /* Counted from the start of the file, every stream has to end by 4 GB
+     * - 1: one that ends past it is an archive bigger than this reader can
+     * open, as surely as one with a 64-bit size is.  'room' is what the
+     * file can hold after the start header. */
+    off  = a->packPos;
+    room = 0xFFFFFFFFUL - a->baseOffset;
+    if ( off > room ) return SZ_ERR_TOOBIG;
     for ( i = 0; i < a->numPackStreams; i++ )
     {
         a->packOffset[i] = off;
+        if ( a->packSizes[i] > room - off ) return SZ_ERR_TOOBIG;
         off += a->packSizes[i];
     }
     return SZ_OK;
@@ -950,10 +959,10 @@ static int ReadUnpackInfo( ParseState *ps )
 
         for ( o = 0; o < fo->numOutStreams; o++ )
         {
+            /* Any size of 32 bits is taken, since SZ_MAX_UNPACK_SIZE is 4 GB
+             * - 1; a bigger one is RdNum's overflow. */
             sizes[o] = RdNum( r );
             if ( r->err )
-                return SZ_ERR_TOOBIG;
-            if ( sizes[o] > SZ_MAX_UNPACK_SIZE )
                 return SZ_ERR_TOOBIG;
             fo->outSizes[o] = sizes[o];
         }
@@ -1046,6 +1055,10 @@ static int ReadSubStreamsInfo( ParseState *ps )
             {
                 uint32_t sz = RdNum( r );
                 if ( r->err ) return SZ_ERR_TOOBIG;
+                /* The files may not add up to more than the folder: the last
+                 * one is what is left, and where each ends (offset + size)
+                 * must not wrap now that a folder can reach 4 GB - 1. */
+                if ( sz > a->folders[f].unpackSize - sum ) return SZ_ERR_FORMAT;
                 ps->subs[ps->numSubs].folder         = f;
                 ps->subs[ps->numSubs].offsetInFolder = off;
                 ps->subs[ps->numSubs].size           = sz;
@@ -1213,8 +1226,10 @@ static int SkipArchiveProps( ParseState *ps )
         uint32_t size;
         if ( type == k7zEnd ) break;
         size = RdNum( r );
+        /* Measured against what is left, as a pointer plus a size of up
+         * to 4 GB - 1 can wrap round past the end of memory. */
+        if ( size > (uint32_t)( r->end - r->p ) ) return SZ_ERR_FORMAT;
         r->p += size;
-        if ( r->p > r->end ) return SZ_ERR_FORMAT;
     }
     return SZ_OK;
 }
@@ -1259,8 +1274,9 @@ static int ReadFilesInfo( ParseState *ps )
 
         if ( propType == k7zEnd ) break;
         size = RdNum( r );
+        /* against what is left, as in SkipArchiveProps */
+        if ( size > (uint32_t)( r->end - r->p ) ) return SZ_ERR_FORMAT;
         next = r->p + size;
-        if ( next > r->end ) return SZ_ERR_FORMAT;
 
         switch ( propType )
         {
@@ -1633,14 +1649,22 @@ static int DecodeFolder( SzArchive *a, uint32_t fIdx, uint8_t **outBufOut )
      * NORAM, not TOOBIG: that cap is a MEASURED memory budget now, so this is
      * "more than this machine can spare", not "past a limit somebody wrote
      * down".  Getting that wrong tells the user to go and shrink an archive
-     * when what they need is to free some memory. */
-    if ( packSize > SZ_MAX_BUFFER_SIZE )        return SZ_ERR_NORAM;
-    if ( fo->unpackSize > SZ_MAX_BUFFER_SIZE )  return SZ_ERR_NORAM;
+     * when what they need is to free some memory.  The main coder's output
+     * is the buffer actually allocated, and is weighed on its own: the 1 GB
+     * folder limit that used to hold it down is gone. */
+    if ( packSize > SZ_MAX_BUFFER_SIZE )            return SZ_ERR_NORAM;
+    if ( fo->unpackSize > SZ_MAX_BUFFER_SIZE )      return SZ_ERR_NORAM;
+    if ( fo->mainUnpackSize > SZ_MAX_BUFFER_SIZE )  return SZ_ERR_NORAM;
+
+    /* Only one buffer is made, the main coder's, so BCJ2 with its four
+     * streams has no place here; 7-Zip never codes a header with it.  An
+     * unsupported folder has no main coder to run at all. */
+    if ( fo->unsupported || fo->isBcj2 ) return SZ_ERR_UNSUPPORTED;
 
     packBuf = (uint8_t *)malloc( packSize ? packSize : 1 );
     if ( !packBuf ) return SZ_ERR_MEMORY;
 
-    if ( VolSeek( a->fp, (long)packOff, SEEK_SET ) != 0 ||
+    if ( VolSeek( a->fp, packOff ) != 0 ||
          VolRead( packBuf, 1, packSize, a->fp ) != packSize )
     {
         free( packBuf );
@@ -1693,24 +1717,21 @@ static int DecodeFolder( SzArchive *a, uint32_t fIdx, uint8_t **outBufOut )
                                   outBuf, mainSize );
         }
 
+        /* BCJ and Delta keep the size, and with no filter the two are one
+         * stream, so the folder's size must be the buffer's: the CRC below
+         * and the header parse read unpackSize bytes of it. */
+        if ( rc == SZ_OK && fo->unpackSize != mainSize ) rc = SZ_ERR_DATA;
+
         if ( rc == SZ_OK && fo->filter == SZ_F_BCJ_X86 )
         {
-            if ( fo->unpackSize != mainSize )
-                rc = SZ_ERR_DATA;            /* BCJ must preserve size */
-            else
-                BcjX86Decode( outBuf, mainSize );
+            BcjX86Decode( outBuf, mainSize );
         }
         else if ( rc == SZ_OK && fo->filter == SZ_F_DELTA )
         {
-            if ( fo->unpackSize != mainSize )
-                rc = SZ_ERR_DATA;            /* so must Delta */
-            else
-            {
-                uint8_t  hist[256];
-                unsigned pos = 0;
-                memset( hist, 0, sizeof( hist ) );
-                DeltaDecodeRun( hist, fo->deltaDist, &pos, outBuf, mainSize );
-            }
+            uint8_t  hist[256];
+            unsigned pos = 0;
+            memset( hist, 0, sizeof( hist ) );
+            DeltaDecodeRun( hist, fo->deltaDist, &pos, outBuf, mainSize );
         }
     }
 
@@ -1739,12 +1760,12 @@ static const uint8_t g_sig[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
 /* Read and validate the 32-byte start header at file offset 'off'.  Returns 1
  * (and fills outHdr) only when both the 6-byte signature and the start-header
  * CRC check out, so a stray signature in a stub's code is rejected. */
-static int SzCheckStartHeader( VolFile *fp, long off, uint8_t outHdr[32] )
+static int SzCheckStartHeader( VolFile *fp, uint32_t off, uint8_t outHdr[32] )
 {
     uint8_t  hdr[32];
     uint32_t startCrc;
 
-    if ( VolSeek( fp, off, SEEK_SET ) != 0 )  return 0;
+    if ( VolSeek( fp, off ) != 0 )          return 0;
     if ( VolRead( hdr, 1, 32, fp ) != 32 )    return 0;
     if ( memcmp( hdr, g_sig, 6 ) != 0 )     return 0;
     startCrc = hdr[8] | ( (uint32_t)hdr[9] << 8 ) |
@@ -1762,13 +1783,12 @@ static int SzCheckStartHeader( VolFile *fp, long off, uint8_t outHdr[32] )
 static int SzFindStartHeader( VolFile *fp, uint8_t outHdr[32], uint32_t *outOff )
 {
     uint8_t *buf;
-    long     fileLen, base;
+    uint32_t fileLen, base;
     int      found = 0;
 
     if ( SzCheckStartHeader( fp, 0, outHdr ) ) { *outOff = 0; return SZ_OK; }
 
-    if ( VolSeek( fp, 0, SEEK_END ) != 0 ) return SZ_ERR_READ;
-    fileLen = VolTell( fp );
+    fileLen = VolSize( fp );
     if ( fileLen < 32 ) return SZ_ERR_SIG;
 
     buf = (uint8_t *)malloc( SZ_SFX_CHUNK + 5 ); /* +5 to span chunk boundaries */
@@ -1776,21 +1796,25 @@ static int SzFindStartHeader( VolFile *fp, uint8_t outHdr[32], uint32_t *outOff 
 
     for ( base = 0; base < fileLen && !found; base += SZ_SFX_CHUNK )
     {
-        long toRead = fileLen - base;
-        int  n, i;
+        uint32_t toRead = fileLen - base;
+        int      n, i;
         if ( toRead > SZ_SFX_CHUNK + 5 ) toRead = SZ_SFX_CHUNK + 5;
-        if ( VolSeek( fp, base, SEEK_SET ) != 0 ) break;
-        n = (int)VolRead( buf, 1, (size_t)toRead, fp );
+        if ( VolSeek( fp, base ) != 0 ) break;
+        n = (int)VolRead( buf, 1, toRead, fp );
         for ( i = 0; i + 6 <= n; i++ )
         {
+            /* base + i is inside the file, so it cannot wrap */
             if ( buf[i] == 0x37 && memcmp( buf + i, g_sig, 6 ) == 0 &&
                  SzCheckStartHeader( fp, base + i, outHdr ) )
             {
-                *outOff = (uint32_t)( base + i );
+                *outOff = base + i;
                 found = 1;
                 break;
             }
         }
+        /* The last chunk: one step more would wrap past 4 GB - 1 in a file
+         * that long, and start the search again from 0. */
+        if ( fileLen - base <= SZ_SFX_CHUNK ) break;
     }
     free( buf );
     return found ? SZ_OK : SZ_ERR_SIG;
@@ -1814,6 +1838,7 @@ int SzOpenPw( const char *path, const char *pw, SzArchive **out )
     uint8_t    sigHdr[32];
     uint32_t   hdrOff = 0;
     uint32_t   nhOffLo, nhOffHi, nhSizeLo, nhSizeHi, nhCrc;
+    uint32_t   nhPos;                   /* where the end header is in the file */
     uint8_t   *headerBuf = NULL;
     uint32_t   headerSize;
     ParseState *ps = NULL;
@@ -1866,11 +1891,19 @@ int SzOpenPw( const char *path, const char *pw, SzArchive **out )
         return SZ_OK;
     }
 
+    /* The end header has to end by 4 GB - 1, counted from the start of the
+     * file, just as its offset and size must fit 32 bits above.  baseOffset
+     * itself cannot have wrapped: the 32 bytes before it were read. */
+    if ( nhOffLo > 0xFFFFFFFFUL - a->baseOffset ||
+         nhSizeLo > 0xFFFFFFFFUL - a->baseOffset - nhOffLo )
+    { rc = SZ_ERR_TOOBIG; goto fail; }
+    nhPos = a->baseOffset + nhOffLo;
+
     headerSize = nhSizeLo;
     headerBuf  = (uint8_t *)malloc( headerSize );
     if ( !headerBuf ) { rc = SZ_ERR_MEMORY; goto fail; }
 
-    if ( VolSeek( fp, (long)( a->baseOffset + nhOffLo ), SEEK_SET ) != 0 ||
+    if ( VolSeek( fp, nhPos ) != 0 ||
          VolRead( headerBuf, 1, headerSize, fp ) != headerSize )
     {
         /* The start header says exactly where the end header sits, so
@@ -1879,8 +1912,8 @@ int SzOpenPw( const char *path, const char *pw, SzArchive **out )
          * it means the file really is cut short.  Different faults, different
          * advice - see SZ_ERR_VOLUME in ARCDEFS.H. */
         rc = ( VolIsSet( fp ) &&
-               (long)( a->baseOffset + nhOffLo ) + (long)headerSize
-                   > VolSize( fp ) )
+               ( headerSize > VolSize( fp ) ||
+                 nhPos > VolSize( fp ) - headerSize ) )
              ? SZ_ERR_VOLUME : SZ_ERR_READ;
         goto fail;
     }
@@ -2144,7 +2177,7 @@ static int WriteEmptyEntry( const SzEntry *e, const char *destDir )
     if ( !ArcWantWrite( outPath ) )
         return SZ_OK;                  /* exists and the user chose to keep it */
     ArcMakeDirs( outPath, 0 );
-    fout = fopen( outPath, "wb" );
+    fout = PlatOpen( outPath, "wb" );
     if ( !fout ) return SZ_ERR_WRITE;
     fclose( fout );
     ApplySzTime( outPath, e );
@@ -2591,7 +2624,7 @@ static int SzDecodeSubCoder( SzArchive *a, SzFolder *fo, int coderIdx,
 
     packBuf = (uint8_t *)malloc( packSize ? packSize : 1 );
     if ( !packBuf ) return SZ_ERR_MEMORY;
-    if ( VolSeek( a->fp, (long)packOff, SEEK_SET ) != 0 ||
+    if ( VolSeek( a->fp, packOff ) != 0 ||
          VolRead( packBuf, 1, packSize, a->fp ) != packSize )
     {
         free( packBuf );
@@ -2646,7 +2679,7 @@ static int SzReadRawPack( SzArchive *a, int packIdx, uint8_t **outBuf,
 
     buf = (uint8_t *)malloc( len ? len : 1 );
     if ( !buf ) return SZ_ERR_MEMORY;
-    if ( VolSeek( a->fp, (long)off, SEEK_SET ) != 0 ||
+    if ( VolSeek( a->fp, off ) != 0 ||
          VolRead( buf, 1, len, a->fp ) != len )
     {
         free( buf );
@@ -2744,7 +2777,7 @@ static int SzSinkOpen( SzSink *s )
             return 1;
         }
         ArcMakeDirs( s->curPath, 0 );
-        s->out = fopen( s->curPath, "wb" );
+        s->out = PlatOpen( s->curPath, "wb" );
         if ( !s->out ) { s->rc = SZ_ERR_WRITE; return 0; }
     }
     s->curCrc = e->hasCrc;     /* what SzSinkClose will check */
@@ -2901,8 +2934,9 @@ static int SzStreamFolderEx( SzArchive *a, uint32_t fIdx, const char *destDir,
     packOff  = a->baseOffset + a->packOffset[mainPack];
     packSize = a->packSizes[mainPack];
 
-    if ( packSize > SZ_MAX_PACK_SIZE )         return SZ_ERR_TOOBIG;
-    if ( fo->unpackSize > SZ_MAX_UNPACK_SIZE ) return SZ_ERR_TOOBIG;
+    /* No test against SZ_MAX_PACK_SIZE or SZ_MAX_UNPACK_SIZE: both are 4 GB
+     * - 1 now, which any 32-bit size is within, and streaming holds neither
+     * stream in memory. */
 
     /* This folder's entries, in stream order. */
     for ( i = 0; i < a->numEntries; i++ )
@@ -3047,7 +3081,7 @@ static int SzStreamFolderEx( SzArchive *a, uint32_t fIdx, const char *destDir,
         }
         src.encrypted = 1;
     }
-    if ( VolSeek( a->fp, (long)packOff, SEEK_SET ) != 0 )
+    if ( VolSeek( a->fp, packOff ) != 0 )
         rc = SZ_ERR_READ;
 
     if ( rc == SZ_OK )
@@ -3072,7 +3106,10 @@ static int SzStreamFolderEx( SzArchive *a, uint32_t fIdx, const char *destDir,
                 if ( fo->encrypted )
                 {
                     uint32_t padded = ( fo->mainUnpackSize + 15 ) & ~15UL;
-                    if ( packSize != padded ) rc = SZ_ERR_DATA;
+                    /* Past FFFFFFF0h the padding wraps 'padded' to 0: no
+                     * 32-bit packed stream can be that long. */
+                    if ( fo->mainUnpackSize > 0xFFFFFFF0UL ) rc = SZ_ERR_TOOBIG;
+                    else if ( packSize != padded ) rc = SZ_ERR_DATA;
                 }
                 else if ( packSize != fo->mainUnpackSize )
                     rc = SZ_ERR_DATA;
@@ -3300,7 +3337,7 @@ const char *SzErrorText( int code )
     case SZ_OK:             return "OK";
     case SZ_ERR_OPEN:       return "Cannot open the archive file.";
     case SZ_ERR_READ:       return "Read error or truncated archive.";
-    case SZ_ERR_SIG:        return "Not an archive this program recognises "
+    case SZ_ERR_SIG:        return "Not an archive this program recognizes "
                                    "(no 7z, zip, RAR, cabinet, COMPRESS.EXE "
                                    "file or FAT image found in it).";
     case SZ_ERR_CRC:        return "CRC mismatch (corrupt archive).";
@@ -3308,9 +3345,14 @@ const char *SzErrorText( int code )
     case SZ_ERR_UNSUPPORTED:return "Unsupported archive feature, compression "
                                    "method, or encryption.";
     case SZ_ERR_MEMORY:     return "Out of memory.";
-    case SZ_ERR_TOOBIG:     return "Archive exceeds a structural limit of this "
-                                   "extractor (entry count, or a size the "
-                                   "format should never reach).";
+    case SZ_ERR_TOOBIG:     /* PlatFileMax: 2 GB where 4 GB cannot open */
+                            return ( PlatFileMax() > PLAT_FILE_2GB )
+                                   ? "Too big for this program: too many "
+                                     "entries, or a file or archive of 4 GB "
+                                     "or more."
+                                   : "Too big for this program: too many "
+                                     "entries, or a file or archive of 2 GB "
+                                     "or more.";
     case SZ_ERR_WRITE:      return "Cannot create or write an output file.";
     case SZ_ERR_DATA:       return "Corrupt compressed data.";
     case SZ_ERR_CANCEL:     return "Cancelled.";
@@ -3382,12 +3424,31 @@ typedef struct {
     uint32_t packSize;                  /* what went into the archive     */
 } SzdFolder;
 
+/* Bytes of work, kept as whole KB and the bytes over.  A delete copies,
+ * decodes and encodes, and in an archive of up to 4 GB that can come to
+ * more than a 32-bit byte count holds: three folders of 2.3 GB, 1.47 GB and
+ * 0.63 GB came to "104 MB".  Held at FFFFFFFFh KB rather than wrapping. */
+typedef struct {
+    uint32_t kb;
+    uint32_t rem;                       /* 0 to 1023 */
+} SzdCount;
+
+static void SzdCountAdd( SzdCount *c, uint32_t bytes )
+{
+    c->rem += bytes & 1023;
+    c->kb   = SzAddSat( c->kb, ( bytes >> 10 ) + ( c->rem >> 10 ) );
+    c->rem &= 1023;
+}
+
 typedef struct {
     SzArchive      *a;
     FILE           *out;
+    uint32_t        at;                 /* where 'out' stands: counted, not
+                                           ftell'd, which stops at 2 GB  */
+    uint32_t        most;               /* the longest it may be (PlatFileMax) */
     ArcCompProgress prog;
     void           *user;
-    uint32_t        done, total;        /* bytes of work                  */
+    SzdCount        done, total;        /* bytes of work                  */
     int             fileIndex, fileCount;
     const char     *name;
     int             cancelled;
@@ -3402,10 +3463,14 @@ typedef struct {
 
 static int SzdTick( SzdJob *j, uint32_t bytes )
 {
-    j->done += bytes;
+    uint32_t doneKB;
+
+    SzdCountAdd( &j->done, bytes );
     if ( !j->prog ) return 1;
+    /* Done can only pass the total on bad data, but the bar stops at 100%. */
+    doneKB = ( j->done.kb > j->total.kb ) ? j->total.kb : j->done.kb;
     if ( !j->prog( j->user, j->fileIndex, j->fileCount, j->name ? j->name : "",
-                   j->done / 1024, j->total / 1024 ) )
+                   doneKB, j->total.kb ) )
     {
         j->cancelled = 1;
         return 0;
@@ -3442,8 +3507,8 @@ static void SzdNewIv( SzdJob *j, uint8_t iv[16] )
 
     v[0] = (uint32_t)time( NULL );
     v[1] = j->ivCount++;
-    v[2] = (uint32_t)ftell( j->out );
-    v[3] = j->done;
+    v[2] = j->at;
+    v[3] = ( j->done.kb << 10 ) | j->done.rem;     /* the byte count, as was */
     sha256_init( &c );
     sha256_update( &c, j->ivSeed, sizeof( j->ivSeed ) );
     sha256_update( &c, v, sizeof( v ) );
@@ -3515,21 +3580,54 @@ static int SzdEncProgress( void *user, uint32_t inDone, uint32_t outDone )
 
 /*---- Copying and rebuilding ----------------------------------------------- */
 
-/* 'len' bytes from 'from' in the old archive to the end of the new one. */
-static int SzdCopy( SzdJob *j, long from, uint32_t len, uint8_t *buf, int count )
+/* Every byte of the new archive but a rebuilt folder's (SzdOut) goes out
+ * through here, so 'at' stays where 'out' stands and nothing takes the
+ * archive past 'most'. */
+static int SzdPut( SzdJob *j, const void *data, uint32_t len )
 {
-    if ( VolSeek( j->a->fp, from, SEEK_SET ) != 0 ) return SZ_ERR_READ;
+    if ( len > j->most - j->at ) return SZ_ERR_TOOBIG;
+    if ( fwrite( data, 1, (size_t)len, j->out ) != (size_t)len ) return SZ_ERR_WRITE;
+    j->at += len;
+    return SZ_OK;
+}
+
+/* 'len' bytes from 'from' in the old archive to the end of the new one;
+ * refused before the first byte when they would not all fit. */
+static int SzdCopy( SzdJob *j, uint32_t from, uint32_t len, uint8_t *buf, int count )
+{
+    if ( len > j->most - j->at ) return SZ_ERR_TOOBIG;
+    if ( VolSeek( j->a->fp, from ) != 0 ) return SZ_ERR_READ;
     while ( len > 0 )
     {
         uint32_t part = ( len > SZD_BUF ) ? SZD_BUF : len;
+        int      rc;
 
         if ( VolRead( buf, 1, part, j->a->fp ) != part ) return SZ_ERR_READ;
-        if ( fwrite( buf, 1, (size_t)part, j->out ) != (size_t)part )
-            return SZ_ERR_WRITE;
+        rc = SzdPut( j, buf, part );
+        if ( rc != SZ_OK ) return rc;
         len -= part;
         if ( count && !SzdTick( j, part ) ) return SZ_ERR_CANCEL;
     }
     return SZ_OK;
+}
+
+/* A rebuilt folder's output: SzwOut, held to the room the archive has
+ * left.  A folder compressed again can come out a little larger than it
+ * was, so the room is weighed at every write, not once at the start.  With
+ * AES what goes out is what came in rounded up to whole 16-byte blocks,
+ * so there the room is counted in whole blocks too. */
+typedef struct {
+    SzwOut   o;
+    uint32_t room;            /* most - at as the folder starts           */
+    int      tooBig;          /* a write was refused for passing 'room'   */
+} SzdOut;
+
+static int SzdOutPut( void *user, const uint8_t *data, uint32_t len )
+{
+    SzdOut *d = (SzdOut *)user;
+
+    if ( len > d->room - d->o.plain ) { d->tooBig = 1; return 0; }
+    return SzwOutPut( &d->o, data, len );
 }
 
 /* Decode folder fo->src keeping only what 'want' marks, then compress that
@@ -3540,7 +3638,7 @@ static int SzdRebuild( SzdJob *j, SzdFolder *fo, const uint8_t *want, uint8_t *b
     SzFolder  *sf  = &a->folders[fo->src];
     FILE      *spill;
     SzdIn      in;
-    SzwOut     o;
+    SzdOut     d;
     uint32_t   inT = 0, outT = 0;
     int        rc;
 
@@ -3550,8 +3648,10 @@ static int SzdRebuild( SzdJob *j, SzdFolder *fo, const uint8_t *want, uint8_t *b
     rc = SzStreamFolderEx( a, fo->src, NULL, want, SzdSinkEntry, j,
                            spill, SzdSinkTick, j );
     if ( j->cancelled ) rc = SZ_ERR_CANCEL;
-    if ( rc == SZ_OK && ( fflush( spill ) != 0 || fseek( spill, 0L, SEEK_SET ) != 0 ) )
+    if ( rc == SZ_OK && ( fflush( spill ) != 0 || PlatSeek( spill, 0 ) != 0 ) )
+    {
         rc = SZ_ERR_WRITE;
+    }
 
     fo->method = ( sf->method == SZ_M_COPY ) ? SZ_M_COPY : SZ_M_LZMA2;
     fo->filter = SZ_F_NONE;
@@ -3566,12 +3666,14 @@ static int SzdRebuild( SzdJob *j, SzdFolder *fo, const uint8_t *want, uint8_t *b
     }
     fo->aes = sf->encrypted;
 
-    memset( &o, 0, sizeof( o ) );
-    o.f = j->out;
+    memset( &d, 0, sizeof( d ) );
+    d.o.f  = j->out;
+    d.room = j->most - j->at;
     if ( rc == SZ_OK && fo->aes )
     {
         rc = SzdAesBegin( j, fo->aesProps );
-        if ( rc == SZ_OK ) SzwOutAes( &o, j->rk, fo->aesProps );
+        if ( rc == SZ_OK ) SzwOutAes( &d.o, j->rk, fo->aesProps );
+        d.room &= ~15UL;                /* SzwOutEnd pads to a whole block */
     }
 
     memset( &in, 0, sizeof( in ) );
@@ -3597,7 +3699,7 @@ static int SzdRebuild( SzdJob *j, SzdFolder *fo, const uint8_t *want, uint8_t *b
         fo->lzProp = Lzma2EncPropByte( &p );
         ep.j = j;
         ep.last = 0;
-        rc = Lzma2Encode( &p, SzdRead, &in, SzwOutPut, &o,
+        rc = Lzma2Encode( &p, SzdRead, &in, SzdOutPut, &d,
                           SzdEncProgress, &ep, &inT, &outT );
         if ( rc == SZ_OK && ep.last < inT ) SzdTick( j, inT - ep.last );
     }
@@ -3608,17 +3710,20 @@ static int SzdRebuild( SzdJob *j, SzdFolder *fo, const uint8_t *want, uint8_t *b
             uint32_t n = SzdRead( &in, buf, SZD_BUF );
             if ( n == 0 ) break;
             inT += n;
-            if ( !SzwOutPut( &o, buf, n ) ) { rc = SZ_ERR_WRITE; break; }
+            if ( !SzdOutPut( &d, buf, n ) ) { rc = SZ_ERR_WRITE; break; }
             if ( !SzdTick( j, n ) ) { rc = SZ_ERR_CANCEL; break; }
         }
     }
+    if ( d.tooBig ) rc = SZ_ERR_TOOBIG;        /* whatever the coder made of it */
     if ( rc == SZ_OK && j->cancelled ) rc = SZ_ERR_CANCEL;
     if ( rc == SZ_OK && in.err )       rc = in.err;
     if ( rc == SZ_OK && inT != fo->unpack ) rc = SZ_ERR_DATA;
-    if ( rc == SZ_OK && !SzwOutEnd( &o ) ) rc = SZ_ERR_WRITE;
+    if ( rc == SZ_OK && !SzwOutEnd( &d.o ) ) rc = SZ_ERR_WRITE;
 
-    fo->mainPack = o.plain;
-    fo->packSize = o.written;
+    /* 'room' kept what went out within most - at, the last block too. */
+    fo->mainPack = d.o.plain;
+    fo->packSize = d.o.written;
+    j->at       += d.o.written;
     if ( in.fin.bbuf ) free( in.fin.bbuf );
     ArcDelScratchDone( spill );
     return rc;
@@ -3840,21 +3945,21 @@ static int SzdHeader( SzdJob *j, HBuf *h, const uint8_t *del, SzdFolder *ofo,
     return h->failed ? SZ_ERR_MEMORY : SZ_OK;
 }
 
-/* The header after the packed data, and the start header in front of it at
- * 'base', past a self-extractor's stub (SzwFinish).  An encrypted header is
- * encrypted again with a new IV; an empty one needs no key. */
-static int SzdFinish( SzdJob *j, HBuf *h, long base )
+/* The header after the packed data, at j->at, and the start header in front
+ * of it at 'base', past a self-extractor's stub (SzwFinish).  An encrypted
+ * header is encrypted again with a new IV; an empty one needs no key. */
+static int SzdFinish( SzdJob *j, HBuf *h, uint32_t base )
 {
     uint8_t props[SZW_AES_PROPS];
     int     rc;
 
     if ( !j->a->hdrEncrypted || h->len == 0 )
     {
-        return SzwFinish( j->out, base, h, NULL, NULL, NULL );
+        return SzwFinish( j->out, base, j->at, h, NULL, NULL, NULL );
     }
     rc = SzdAesBegin( j, props );
     if ( rc != SZ_OK ) return rc;
-    return SzwFinish( j->out, base, h, j->rk, props, NULL );
+    return SzwFinish( j->out, base, j->at, h, j->rk, props, NULL );
 }
 
 /*---- The entry point ------------------------------------------------------ */
@@ -3868,7 +3973,7 @@ int SzDeleteWrite( SzArchive *a, const uint8_t *del, FILE *out,
     uint8_t   *want = NULL, *bits = NULL, *buf = NULL;
     HBuf       h;
     unsigned   f, k, nPacks = 0, nf = a->numFolders;
-    long       base = (long)a->baseOffset - 32;
+    uint32_t   base = a->baseOffset - 32;   /* the stub: baseOffset is at least 32 */
     int        i, nOut = 0, nKeep = 0, rc;
 
     if ( !del ) return SZ_OK;
@@ -3926,7 +4031,8 @@ int SzDeleteWrite( SzArchive *a, const uint8_t *del, FILE *out,
 
     memset( &j, 0, sizeof( j ) );
     j.a = a;
-    j.out = out;
+    j.out = out;                        /* new, so 'at' starts at 0 */
+    j.most = PlatFileMax();
     j.prog = prog;
     j.user = user;
     for ( f = 0; f < nf; f++ )
@@ -3937,11 +4043,14 @@ int SzDeleteWrite( SzArchive *a, const uint8_t *del, FILE *out,
         {
             SzFolder *sf = &a->folders[f];
             for ( k = 0; k < sf->numPackStreams; k++ )
-                j.total += a->packSizes[sf->firstPackStream + k];
+            {
+                SzdCountAdd( &j.total, a->packSizes[sf->firstPackStream + k] );
+            }
         }
         else
         {
-            j.total += a->folders[f].unpackSize + keptBytes[f];
+            SzdCountAdd( &j.total, a->folders[f].unpackSize );    /* decoded */
+            SzdCountAdd( &j.total, keptBytes[f] );                /* encoded */
             /* Decoding needs the password, and so does encrypting again. */
             if ( a->folders[f].encrypted && !a->havePw )
             {
@@ -3960,10 +4069,11 @@ int SzDeleteWrite( SzArchive *a, const uint8_t *del, FILE *out,
     if ( !ofo || !packs || !want || !bits || !buf ) goto done;
 
     /* The stub, if any, and room for the start header. */
-    rc = SzdCopy( &j, 0L, (uint32_t)base, buf, 0 );
+    rc = SzdCopy( &j, 0, base, buf, 0 );
     if ( rc != SZ_OK ) goto done;
     memset( buf, 0, 32 );
-    if ( fwrite( buf, 1, 32, out ) != 32 ) { rc = SZ_ERR_WRITE; goto done; }
+    rc = SzdPut( &j, buf, 32 );
+    if ( rc != SZ_OK ) goto done;
 
     for ( f = 0; f < nf && rc == SZ_OK; f++ )
     {
@@ -3984,7 +4094,7 @@ int SzDeleteWrite( SzArchive *a, const uint8_t *del, FILE *out,
             for ( k = 0; k < sf->numPackStreams && rc == SZ_OK; k++ )
             {
                 uint32_t p = sf->firstPackStream + k;
-                rc = SzdCopy( &j, (long)( a->baseOffset + a->packOffset[p] ),
+                rc = SzdCopy( &j, a->baseOffset + a->packOffset[p],
                               a->packSizes[p], buf, 1 );
                 packs[nPacks++] = a->packSizes[p];
             }

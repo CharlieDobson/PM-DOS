@@ -158,14 +158,16 @@ int    SzWriteArchive( ArcCompJob *j, FILE *f );
  * SzwCoders  a folder's coders and their bind pairs: Copy ('copy') or
  *         LZMA2 (property byte lzProp), then BCJ ('bcj') or Delta (frame
  *         size 'delta', 0 for none), then AES when aesProps is not NULL.
- * SzwFinish  ends an archive: the end header 'h' (none if it is empty) after
- *         what 'f' holds, packed with LZMA when that saves anything, then
+ * SzwFinish  ends an archive: the end header 'h' (none if it is empty) at
+ *         'at', where 'f' stands - the caller counts it, as ftell cannot
+ *         say past 2 GB - packed with LZMA when that saves anything, then
  *         the start header at 'base'.  With 'rk' the header is packed
  *         whatever the saving and encrypted, aesProps its coder properties.
  *         *end, unless 'end' is NULL, receives where the archive ends.
- *         SZ_OK, SZ_ERR_WRITE, or SZ_ERR_MEMORY: no memory for the packed
- *         header's record, or to pack an encrypted header (a plain one that
- *         cannot be packed goes as it is). */
+ *         SZ_OK, SZ_ERR_WRITE, SZ_ERR_TOOBIG when the archive would pass
+ *         4 GB - 1 (or PlatFileMax), or SZ_ERR_MEMORY: no memory for the
+ *         packed header's record, or to pack an encrypted header (a plain
+ *         one that cannot be packed goes as it is). */
 typedef struct {
     uint8_t *p;
     uint32_t len, cap;
@@ -220,8 +222,8 @@ int  SzwOutPut( void *user, const uint8_t *data, uint32_t len );
 int  SzwOutEnd( SzwOut *o );
 void SzwCoders( HBuf *h, int copy, uint8_t lzProp, int bcj, unsigned delta,
                 const uint8_t *aesProps );
-int  SzwFinish( FILE *f, long base, const HBuf *h, const uint8_t *rk,
-                const uint8_t *aesProps, long *end );
+int  SzwFinish( FILE *f, uint32_t base, uint32_t at, const HBuf *h,
+                const uint8_t *rk, const uint8_t *aesProps, uint32_t *end );
 
 /* 7z's property ids, for the writer and for deleting (SZARC.C). */
 #define k7zEnd                  0x00

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "rarcomn.h"
+#include "platform.h"    /* PlatOpen */
 
 #define RAR_MAX_VOLUMES 400      /* .r00-.z99 is 2600, but a set that big
                                     is not one anybody makes                */
@@ -49,7 +50,7 @@ int RarComOpen( RarCom *c, const char *path, const char *pw )
     /* If the first volume is not there, fall back to what we were given: a
      * lone part3.rar is still worth opening and reporting on. */
     {
-        FILE *probe = fopen( first, "rb" );
+        FILE *probe = PlatOpen( first, "rb" );
         if ( probe ) fclose( probe );
         else         lstrcpyn( first, path, sizeof first );
     }
@@ -57,7 +58,7 @@ int RarComOpen( RarCom *c, const char *path, const char *pw )
     lstrcpyn( cur, first, sizeof cur );
     for ( ;; )
     {
-        FILE *probe = fopen( cur, "rb" );
+        FILE *probe = PlatOpen( cur, "rb" );
         if ( !probe ) break;
         fclose( probe );
 
@@ -136,7 +137,7 @@ int RarComGrow( RarCom *c, RarTablesFn own, void *arc )
     if ( n <= c->numEntries ) return 0;
 
     if ( !own( arc, n ) ||
-         !RarRealloc( &c->dataOffset, n, sizeof( long ) ) ||
+         !RarRealloc( &c->dataOffset, n, sizeof( uint32_t ) ) ||
          !RarRealloc( &c->pieceFirst, n, sizeof( int ) ) ||
          !RarRealloc( &c->pieceCount, n, sizeof( int ) ) )
         return 0;
@@ -153,13 +154,13 @@ void RarComTrim( RarCom *c, RarTablesFn own, void *arc )
 
     if ( n >= c->cap ) return;
     (void)own( arc, n );
-    (void)RarRealloc( &c->dataOffset, n, sizeof( long ) );
+    (void)RarRealloc( &c->dataOffset, n, sizeof( uint32_t ) );
     c->cap = n;
 }
 
 /* Entries are finished one at a time, so a piece always belongs to the last
  * entry and the pool only ever grows at the end. */
-int RarComAddPiece( RarCom *c, int entry, long off, uint32_t len )
+int RarComAddPiece( RarCom *c, int entry, uint32_t off, uint32_t len )
 {
     if ( c->pieceN >= c->pieceCap )
     {
@@ -177,12 +178,13 @@ int RarComAddPiece( RarCom *c, int entry, long off, uint32_t len )
     return 1;
 }
 
-/* That ends the walk, as any place past the volume does; a position that
- * wrapped would go back to a block already read. */
-long RarNextPos( long body, uint32_t len )
+/* FFFFFFFFh ends the walk, as any place past the volume does: VOLIO keeps a
+ * set under 4 GB, so no block starts there.  A position that wrapped would go
+ * back to a block already read. */
+uint32_t RarNextPos( uint32_t body, uint32_t len )
 {
-    if ( len > (uint32_t)( 0x7FFFFFFFL - body ) ) return 0x7FFFFFFFL;
-    return body + (long)len;
+    if ( len > 0xFFFFFFFFUL - body ) return 0xFFFFFFFFUL;
+    return body + len;
 }
 
 /*---- Reading an entry's data, which may be in pieces ---------------------- *
@@ -218,7 +220,8 @@ int RarDataRead( RarDataReader *r, void *buf, uint32_t len )
 
         if ( !r->started )
         {
-            if ( VolSeek( r->c->fp, pc->off + (long)r->used, SEEK_SET ) != 0 )
+            if ( r->used > 0xFFFFFFFFUL - pc->off ||
+                 VolSeek( r->c->fp, pc->off + r->used ) != 0 )
                 return 0;
             r->started = 1;
         }
@@ -265,9 +268,20 @@ int RarDelTick( RarDel *d )
     return SZ_OK;
 }
 
+/* Room for len more bytes in the new archive, which must stay within 4 GB - 1:
+ * measured against the count while deciding, and against the bytes written
+ * while copying. */
+static int RarDelRoom( const RarDel *d, uint32_t len )
+{
+    uint32_t at = d->out ? d->done : d->total;
+
+    return len <= 0xFFFFFFFFUL - at;
+}
+
 /* Bytes from memory to the new archive (or only counted, while deciding). */
 int RarDelPut( RarDel *d, const uint8_t *src, uint32_t len )
 {
+    if ( !RarDelRoom( d, len ) ) return SZ_ERR_TOOBIG;
     if ( !d->out ) { d->total += len; return SZ_OK; }
     if ( fwrite( src, 1, (size_t)len, d->out ) != (size_t)len )
         return SZ_ERR_WRITE;
@@ -276,25 +290,29 @@ int RarDelPut( RarDel *d, const uint8_t *src, uint32_t len )
 }
 
 /* Bytes [from, from + len) of the old archive to the new one, unchanged. */
-int RarDelCopy( RarDel *d, long from, long len )
+int RarDelCopy( RarDel *d, uint32_t from, uint32_t len )
 {
-    if ( !d->out ) { d->total += (uint32_t)len; return SZ_OK; }
-    if ( VolSeek( d->fp, from, SEEK_SET ) != 0 ) return SZ_ERR_READ;
+    if ( !RarDelRoom( d, len ) ) return SZ_ERR_TOOBIG;
+    if ( !d->out ) { d->total += len; return SZ_OK; }
+    if ( VolSeek( d->fp, from ) != 0 ) return SZ_ERR_READ;
 
     while ( len > 0 )
     {
-        uint32_t take = ( len > (long)RAR_DEL_BUF ) ? RAR_DEL_BUF : (uint32_t)len;
+        uint32_t take = ( len > RAR_DEL_BUF ) ? RAR_DEL_BUF : len;
 
         if ( VolRead( d->buf, 1, take, d->fp ) != take ) return SZ_ERR_READ;
         if ( fwrite( d->buf, 1, (size_t)take, d->out ) != (size_t)take )
             return SZ_ERR_WRITE;
-        len     -= (long)take;
+        len     -= take;
         d->done += take;
         if ( d->done >= d->nextTick )
         {
             int rc = RarDelTick( d );
             if ( rc != SZ_OK ) return rc;
-            d->nextTick = d->done + RAR_DEL_STEP;
+            /* Within one step of 4 GB the sum would wrap and tick on every
+             * buffer. */
+            d->nextTick = ( d->done > 0xFFFFFFFFUL - RAR_DEL_STEP )
+                        ? 0xFFFFFFFFUL : d->done + RAR_DEL_STEP;
         }
     }
     return SZ_OK;

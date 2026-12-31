@@ -231,11 +231,26 @@ void  popup_free( POPUP *pop );
 
 void  draw_box( int top, int left, int bottom, int right, int style, int fg, int bg );
 
-/* "[ Label ]" on one row */
+/* Access letters (DOSFORMS.CPP's DfHotColor and DfHotTextOut).  A
+   letter is drawn red on white (blue in red text), yellow on anything
+   else (bright white in yellow text).  The letter shown is the first
+   one starting a word, or failing that the first anywhere. */
+#define FOCUS_FG    FG_BRIGHT_WHITE     /* the control with the focus */
+#define FOCUS_BG    BG_BLACK
+
+int   hot_color( int fg, int bg );
+int   hot_index( const char *text, char letter );   /* -1 if not in it */
+void  df_hot_text( int row, int col, const char *text, char letter, int fg, int bg );
+int   alt_letter( int key );            /* Alt+letter or digit: 'A'-'Z', '0'-'9'; else 0 */
+
+/* "[ Label ]" on one row; with the focus, the label in FOCUS_FG on
+   FOCUS_BG between arrowheads */
 typedef struct {
     RECT at;
     char label[24];
     int  fg, bg;
+    char hot;                           /* its access letter, or 0 */
+    int  focus;
 } BUTTON;
 
 void  button_init( BUTTON *btn, int fg, int bg, const char *label );
@@ -307,30 +322,69 @@ enum { IB_CANCEL, IB_OK, IB_SKIP };
 int   input_box( int fg, int bg, const char *title, const char *prompt,
                  char *text, int maxlen, int flags );
 
-/* check boxes and a set of choices */
+/* check boxes and a set of choices; with the focus, the label (the
+   chosen item's) in FOCUS_FG on FOCUS_BG */
 typedef struct {
     int  row, col, end_col;
     char label[48];
     int  checked;
     int  fg, bg;
+    char hot;                           /* its access letter, or 0 */
+    int  focus;
 } CHECK;
 
 void  check_init( CHECK *chk, int fg, int bg, const char *label, int row, int col );
 void  check_draw( const CHECK *chk );
-int   check_event( CHECK *chk, const EVENT *ev );
+int   check_event( CHECK *chk, const EVENT *ev );   /* a click; Space with the focus */
 
 #define RG_MAX  8
 typedef struct {
     int  row, col;
     char item[RG_MAX][48];
+    char key[RG_MAX];                   /* each item's access letter, or 0 */
     int  count, chosen, focused;
     int  fg, bg;
 } RADIO;
 
 void  radio_init( RADIO *rad, int fg, int bg, int row, int col );
-void  radio_add( RADIO *rad, const char *label );
+void  radio_add( RADIO *rad, const char *label, char key );
 void  radio_draw( const RADIO *rad );
-int   radio_event( RADIO *rad, const EVENT *ev );
+int   radio_event( RADIO *rad, const EVENT *ev );   /* a click; Up and Down with the focus */
+
+/* The Tab order of one dialog (DOSFORMS.CPP's DfFocusRing).  The dialog
+   adds its controls in the order Tab visits them, hands each key to
+   ring_key and each left press to ring_click, and acts on the answer:
+
+     RING_UNUSED    not the ring's: Esc, Enter away from a button
+     RING_USED      taken: the focus moved, or the control used it
+     RING_PRESSED   a button was pressed - Enter or Space on it, its
+                    letter, or a click; "pressed" says which
+
+   Tab and Shift+Tab go round.  Alt+letter goes to the control with that
+   letter from anywhere: it takes the focus and is pressed, toggled or
+   set to the item the letter names.  A plain letter does the same,
+   except while a field has the focus and the letter is typing.  An
+   arrow the control has no use for moves the focus: a set of choices
+   keeps Up and Down, a field keeps all four.  A field's letter is its
+   label's, given to ring_add; the other controls have their own.
+   ring_start paints nothing, so it comes before the dialog is drawn. */
+#define RING_MAX    16
+enum { RING_UNUSED, RING_USED, RING_PRESSED };
+enum { RC_FIELD, RC_BUTTON, RC_CHECK, RC_RADIO };
+
+typedef struct {
+    int   kind[RING_MAX];               /* RC_* */
+    void *ctl[RING_MAX];
+    char  hot[RING_MAX];                /* the letter given to ring_add, or 0 */
+    int   count, current, pressed;
+} RING;
+
+void  ring_init( RING *ring );
+int   ring_add( RING *ring, int kind, void *ctl, char hot );    /* its index; -1 if full */
+void  ring_start( RING *ring, int index );
+void  ring_focus( RING *ring, int index );
+int   ring_key( RING *ring, int key );
+int   ring_click( RING *ring, const EVENT *ev );
 
 /* work that can say how far it has got, and work that cannot */
 #define PB_WIDTH    62

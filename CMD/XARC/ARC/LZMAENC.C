@@ -682,7 +682,8 @@ static uint32_t MfAvail( CLzmaEnc *e )
 }
 
 /* Subtract from every stored position once the counter nears the top.  Not
- * reachable with the 2 GB archives this program can write, but cheap to have. */
+ * reached while SZWRITE.C closes a folder at 1 GB, since each folder is coded
+ * on its own, but cheap to have. */
 static void MfNormalize( CLzmaEnc *e )
 {
     uint32_t sub = e->pos - e->cyclicSize;

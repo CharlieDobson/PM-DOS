@@ -17,7 +17,7 @@
  *
  * A FOLDER IS READ WITH FIND.C's search: 714Eh, so the archive writer
  * gets long names, and the classic 4Eh/4Fh when CONFIG.SYS has LFN=OFF;
- * a size of 2 GB or more, either half, is "tooBig".  The DOS date and
+ * a size of 4 GB or more (a high half) is "tooBig".  The DOS date and
  * time come out of the search itself; the FILETIME made from them is
  * that stamp read as UTC, which is what the extractor assumes on the
  * way back out - DOS keeps no time zone (see DOSPLAT.C).
@@ -469,13 +469,46 @@ void CleanupCtl3d( HINSTANCE hInst )  { (void)hInst; }
 DWORD PlatPhysFree( void ) { return 0; }
 
 /* ------------------------------------------------------------------ */
+/* files of 2 GB to 4 GB (PLATFORM.H)                                  */
+/* ------------------------------------------------------------------ */
+
+/* The kernel takes every 32-bit position and needs no flag on the open
+   (INT21.INC f42_set; a write stops at FFFFFFFFh), and LIBIO.C keeps its
+   positions in 32 bits unsigned. */
+FILE *PlatOpen( const char *path, const char *mode )
+{
+    return fopen( path, mode );
+}
+
+int PlatSeek( FILE *f, uint32_t pos )
+{
+    return xa_seek_to( f, pos );
+}
+
+int PlatLength( FILE *f, uint32_t *len )
+{
+    *len = 0;
+    return xa_length( f, len ) == 0 ? 0 : -1;
+}
+
+int PlatTruncate( FILE *f, uint32_t len )
+{
+    return xa_truncate( f, len );
+}
+
+uint32_t PlatFileMax( void )
+{
+    return PLAT_FILE_4GB;
+}
+
+/* ------------------------------------------------------------------ */
 /* reading a folder                                                    */
 /* ------------------------------------------------------------------ */
 
 #define FIND_ALL    0x37        /* all but the volume label */
 
 /* FIND.C's search, kept between the calls in a block of its own; its
-   size is 64 bits, so "tooBig" is the high half as well as the low */
+   size is 64 bits, and "tooBig" is a high half: 4 GB or more */
 static void plat_fill( const FIND *fd, PlatFind *find )
 {
     SYSTEMTIME st;
@@ -488,7 +521,7 @@ static void plat_fill( const FIND *fd, PlatFind *find )
         find->tooBig = 0;
     } else {
         find->size = xa_lo32( fd->size );
-        find->tooBig = xa_hi32( fd->size ) != 0 || find->size >= 0x80000000UL;
+        find->tooBig = xa_hi32( fd->size ) != 0;
     }
     find->dosDate = fd->date;
     find->dosTime = fd->time;

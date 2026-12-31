@@ -11,13 +11,16 @@
  *     |                         [ OK ]    [ Cancel ]                   |
  *     +----------------------------------------------------------------+
  *
- * Two of the controls are fields, and a field that has the keyboard gets
- * every letter typed, so the rest answer to Alt+letter (Alt+B Browse,
- * Alt+Z Zip, Alt+7 7-Zip, Alt+F folder names, Alt+C Clear Archive
- * attribute, Alt+A and Alt+E the two fields) and to the mouse.  Tab
- * moves between the fields; Enter is OK and Esc is Cancel.  Picking the
- * format changes the name's extension to match, and a name that says
- * .7Z or .ZIP has the last word on the format.
+ * Tab and Shift+Tab go round every control in the order they read: the
+ * archive name, Browse, the format, the two options, the exclusions, OK
+ * and Cancel (a RING, UIWID.C).  Each control's letter is drawn in a
+ * color of its own - A, B, Z, 7, F, C and E.  A field with the keyboard
+ * gets every letter typed into it, so from a field the letters need Alt;
+ * anywhere else the plain letter works too.  Up and Down pick the format
+ * while it has the focus.  Enter is OK unless a button has the focus, and
+ * Esc cancels.  Picking the format changes the name's extension to
+ * match, and a name that says .7Z or .ZIP has the last word on the
+ * format.
  */
 #include "xarc.h"
 
@@ -25,14 +28,6 @@
 #define CD_H        14
 #define CD_FIELDCOL 13
 #define CD_OPTCOL   39
-
-#define ALT_B   KEY_EXT( 0x30 )
-#define ALT_Z   KEY_EXT( 0x2C )
-#define ALT_7   KEY_EXT( 0x7E )
-#define ALT_F   KEY_EXT( 0x21 )
-#define ALT_C   KEY_EXT( 0x2E )
-#define ALT_A   KEY_EXT( 0x1E )
-#define ALT_E   KEY_EXT( 0x12 )
 
 /* the name's extension, where it can be cut off (name_ext, ARCICON.C) */
 static char *ext_of( char *path )
@@ -82,14 +77,6 @@ static void match_extension( char *path, int size, int fmt )
     }
 }
 
-static void focus_fields( FIELD *arc, FIELD *excl, FIELD *focus )
-{
-    arc->focus = focus == arc;
-    excl->focus = focus == excl;
-    field_draw( arc );
-    field_draw( excl );
-}
-
 /* Browse: walk to a folder and name the archive there.  The box opens on
    the folder the field names, with the name filled in. */
 static void browse( FIELD *arc, RADIO *format, int *last_fmt )
@@ -125,12 +112,13 @@ static void browse( FIELD *arc, RADIO *format, int *last_fmt )
 int compress_dialog( const char *what, COMPRESULT *res )
 {
     POPUP box;
-    FIELD arc, excl, *focus = &arc;
+    FIELD arc, excl;
     RADIO format;
     CHECK folders, clear_arc;
     BUTTON ok, cancel, browse_btn;
+    RING ring;
     int rows = df_rows(), cols = df_cols(), w = CD_W, h = CD_H, left, top;
-    int done = 0, last_fmt, want_browse, fmt;
+    int done = 0, last_fmt, want_browse, fmt, step, at_browse, at_ok, at_cancel;
     char shown[CD_W], buf[CD_PATH_MAX + 8];
     EVENT ev;
 
@@ -147,18 +135,20 @@ int compress_dialog( const char *what, COMPRESULT *res )
     field_max( &arc, CD_PATH_MAX - 1 );
     field_set( &arc, res->archive );
     field_place( &arc, top + 4, left + CD_FIELDCOL, w - CD_FIELDCOL - 15 );
-    arc.focus = 1;
     button_init( &browse_btn, FG_WHITE, BG_CYAN, "Browse" );
+    browse_btn.hot = 'B';
     button_row( &browse_btn, top + 4, left + w - 12 );
     radio_init( &format, FG_BLACK, BG_WHITE, top + 6, left + CD_FIELDCOL );
-    radio_add( &format, "Zip" );
-    radio_add( &format, "7-Zip" );
+    radio_add( &format, "Zip", 'Z' );
+    radio_add( &format, "7-Zip", '7' );
     format.chosen = res->fmt == ARC_CF_7Z ? 1 : 0;
     last_fmt = format.chosen;
     check_init( &folders, FG_BLACK, BG_WHITE, "Store folder names", top + 6, left + CD_OPTCOL );
+    folders.hot = 'F';
     folders.checked = res->keep_paths != 0;
     check_init( &clear_arc, FG_BLACK, BG_WHITE, "Clear Archive attribute", top + 7,
                 left + CD_OPTCOL );
+    clear_arc.hot = 'C';
     clear_arc.checked = res->clear_arc != 0;
     field_init( &excl, FG_BRIGHT_WHITE, BG_BLUE );
     field_max( &excl, TF_TEXT_MAX - 1 );
@@ -169,14 +159,26 @@ int compress_dialog( const char *what, COMPRESULT *res )
     button_row( &ok, top + h - 2, left + (w - 20) / 2 );
     button_row( &cancel, top + h - 2, left + (w - 20) / 2 + 10 );
 
+    /* the Tab order; the fields' letters are their labels' */
+    ring_init( &ring );
+    ring_add( &ring, RC_FIELD, &arc, 'A' );
+    at_browse = ring_add( &ring, RC_BUTTON, &browse_btn, 0 );
+    ring_add( &ring, RC_RADIO, &format, 0 );
+    ring_add( &ring, RC_CHECK, &folders, 0 );
+    ring_add( &ring, RC_CHECK, &clear_arc, 0 );
+    ring_add( &ring, RC_FIELD, &excl, 'E' );
+    at_ok = ring_add( &ring, RC_BUTTON, &ok, 0 );
+    at_cancel = ring_add( &ring, RC_BUTTON, &cancel, 0 );
+    ring_start( &ring, 0 );
+
     popup_draw( &box );
     strncpy( shown, what ? what : "", (size_t)(w - 6) );
     shown[w - 6] = 0;
     df_text( top + 3, left + 4, shown, FG_BLACK, BG_WHITE );
-    df_text( top + 5, left + 4, "Archive:", FG_BLACK, BG_WHITE );
+    df_hot_text( top + 5, left + 4, "Archive:", 'A', FG_BLACK, BG_WHITE );
     df_text( top + 7, left + 4, "Format:", FG_BLACK, BG_WHITE );
     df_text( top + 7, left + CD_OPTCOL - 9, "Options:", FG_BLACK, BG_WHITE );
-    df_text( top + 10, left + 4, "Exclude:", FG_BLACK, BG_WHITE );
+    df_hot_text( top + 10, left + 4, "Exclude:", 'E', FG_BLACK, BG_WHITE );
     df_text( top + 11, left + CD_FIELDCOL + 1, "Names separated by ';'.  @FILE exclusion file.",
              FG_BLUE, BG_WHITE );
     field_draw( &arc );
@@ -196,56 +198,28 @@ int compress_dialog( const char *what, COMPRESULT *res )
                 done = -1;
                 break;
             }
-            if ( ev.key == KEY_ENTER ) {
+            step = ring_key( &ring, ev.key );
+            if ( step == RING_UNUSED && ev.key == KEY_ENTER ) {
                 done = 1;
                 break;
-            }
-            if ( ev.key == KEY_TAB || ev.key == KEY_SHTAB ) {
-                focus = focus == &arc ? &excl : &arc;
-                focus_fields( &arc, &excl, focus );
-                continue;
-            }
-            if ( ev.key == ALT_A || ev.key == ALT_E ) {
-                focus = ev.key == ALT_A ? &arc : &excl;
-                focus_fields( &arc, &excl, focus );
-                continue;
-            }
-            if ( ev.key == ALT_Z || ev.key == ALT_7 ) {
-                format.chosen = ev.key == ALT_Z ? 0 : 1;
-                radio_draw( &format );
-            } else if ( ev.key == ALT_F ) {
-                folders.checked = !folders.checked;
-                check_draw( &folders );
-            } else if ( ev.key == ALT_C ) {
-                clear_arc.checked = !clear_arc.checked;
-                check_draw( &clear_arc );
-            } else if ( ev.key == ALT_B ) {
-                want_browse = 1;
-            } else if ( !field_event( focus, &ev ) ) {
-                radio_event( &format, &ev );
             }
         } else if ( ev.kind == EV_MOUSE && (ev.press & LEFT_BUTTON) ) {
-            if ( button_hit( &ok, ev.x, ev.y ) ) {
+            step = ring_click( &ring, &ev );
+        } else {
+            continue;
+        }
+        if ( step == RING_PRESSED ) {
+            if ( ring.pressed == at_ok ) {
                 done = 1;
                 break;
             }
-            if ( button_hit( &cancel, ev.x, ev.y ) ) {
+            if ( ring.pressed == at_cancel ) {
                 done = -1;
                 break;
             }
-            if ( button_hit( &browse_btn, ev.x, ev.y ) ) {
+            if ( ring.pressed == at_browse ) {
                 want_browse = 1;
-            } else if ( field_hit( &arc, ev.x, ev.y ) || field_hit( &excl, ev.x, ev.y ) ) {
-                focus = field_hit( &arc, ev.x, ev.y ) ? &arc : &excl;
-                arc.focus = excl.focus = 0;
-                field_event( focus, &ev );
-                field_draw( &arc );
-                field_draw( &excl );
-            } else if ( !radio_event( &format, &ev ) && !check_event( &folders, &ev ) ) {
-                check_event( &clear_arc, &ev );
             }
-        } else {
-            continue;
         }
         /* a change of format puts the matching extension on the name */
         if ( format.chosen != last_fmt ) {

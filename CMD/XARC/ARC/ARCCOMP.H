@@ -136,8 +136,8 @@ int  ArcCompAdd( ArcCompJob *j, const char *path );
  *
  * SZ_OK, SZ_ERR_CANCEL, SZ_ERR_MEMORY, SZ_ERR_NOFILES (nothing to archive -
  * ArcCompMissing says whether that was because named items were not there),
- * or SZ_ERR_TOOBIG (more than a zip can list, or more data than this program
- * can write in one archive). */
+ * or SZ_ERR_TOOBIG (more than a zip can list, or an archive that would come
+ * out longer than ArcCompLimitGB). */
 int  ArcCompScan( ArcCompJob *j, const char *archivePath,
                   ArcCompProgress prog, void *user );
 
@@ -157,12 +157,17 @@ uint32_t ArcCompOutBytes( ArcCompJob *j );   /* size of the archive       */
 /* Entries left out, by reason: a stored name already taken (flat archives,
  * or the same name from two places), a file that vanished or could not be
  * opened by the time it was read, a name too long for an archive entry, and
- * a file of 2 GB or more. */
+ * a file too long for an archive: 4 GB or more, or 2 GB or more on a system
+ * that cannot reach past 2 GB. */
 int  ArcCompSkipped( ArcCompJob *j );        /* all of the below          */
 int  ArcCompDuplicates( ArcCompJob *j );
 int  ArcCompUnreadable( ArcCompJob *j );
 int  ArcCompTooLong( ArcCompJob *j );
 int  ArcCompTooBig( ArcCompJob *j );
+
+/* The most an archive written here may hold, in GB, for messages: 4 (it
+ * stops at 4 GB - 1), or 2 on a system that cannot reach past 2 GB. */
+int  ArcCompLimitGB( void );
 
 /* Items named with ArcCompAdd that matched nothing at all. */
 int  ArcCompMissing( ArcCompJob *j );

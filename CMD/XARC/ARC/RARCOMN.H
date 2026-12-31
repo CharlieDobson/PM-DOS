@@ -26,7 +26,7 @@
  * between them.  That is the whole difference between RAR volumes and the
  * byte-split sets VOLIO joins on its own. */
 typedef struct {
-    long     off;                        /* offset in the joined stream      */
+    uint32_t off;                        /* offset in the joined stream      */
     uint32_t len;
 } RarPiece;
 
@@ -37,7 +37,7 @@ typedef struct {
     VolFile  *fp;
     int       numEntries;
     int       cap;                       /* entries the tables can hold      */
-    long     *dataOffset;                /* file offset of each data area    */
+    uint32_t *dataOffset;                /* file offset of each data area    */
 
     /* Multi-volume.  pieces is a flat pool; pieceFirst/pieceCount index into
      * it per entry.  volumes is 1 for an ordinary archive. */
@@ -71,11 +71,11 @@ void RarComTrim( RarCom *c, RarTablesFn own, void *arc );
 int  RarRealloc( void *pp, int n, size_t size );
 
 /* One run of data for the entry being built; 0 out of memory. */
-int  RarComAddPiece( RarCom *c, int entry, long off, uint32_t len );
+int  RarComAddPiece( RarCom *c, int entry, uint32_t off, uint32_t len );
 
-/* The next block: "len" bytes on from "body", or the largest long when a
- * long cannot hold that. */
-long RarNextPos( long body, uint32_t len );
+/* The next block: "len" bytes on from "body", or FFFFFFFFh when the sum
+ * would pass that. */
+uint32_t RarNextPos( uint32_t body, uint32_t len );
 
 void RarComSetPassword( RarCom *c, const char *pw );
 
@@ -98,6 +98,10 @@ int  RarDataRead( RarDataReader *r, void *buf, uint32_t len );
  * The format's walk runs twice over the block chain: first deciding (out is
  * NULL: refusals, and the bytes and entries to write, for the progress bar),
  * then copying.  arc is the format's own record.
+ *
+ * RarDelPut and RarDelCopy count what the new archive holds and stop with
+ * SZ_ERR_TOOBIG before it would pass 4 GB - 1.  The new archive is never
+ * longer than the old one, so this is a guard rather than a limit met.
  *-------------------------------------------------------------------------- */
 typedef struct {
     void           *arc;
@@ -107,7 +111,7 @@ typedef struct {
     ArcCompProgress prog;
     void           *user;
     uint8_t        *buf;
-    long            fileLen;
+    uint32_t        fileLen;
     int             keptN;        /* entries to write, from the first pass  */
     int             kept;         /* entries met so far that stay           */
     uint32_t        total;        /* bytes to write, from the first pass    */
@@ -126,7 +130,7 @@ int  RarDelRun( RarDelWalkFn walk, void *arc, RarCom *c, int locked, int multi,
                 void *user, const char **why );
 int  RarDelTick( RarDel *d );
 int  RarDelPut( RarDel *d, const uint8_t *src, uint32_t len );
-int  RarDelCopy( RarDel *d, long from, long len );
+int  RarDelCopy( RarDel *d, uint32_t from, uint32_t len );
 
 /* The walks' two refusals: *why set, SZ_ERR_UNSUPPORTED returned. */
 int  RarDelTooBig( const char **why );

@@ -173,7 +173,7 @@ struct RarArchive {
  * machines this program exists for.
  *-------------------------------------------------------------------------- */
 static void RarReadSubComment( RarArchive *z, const uint8_t *hdr, uint16_t headSize,
-                               uint16_t flags, long body )
+                               uint16_t flags, uint32_t body )
 {
     uint32_t packSize, unpSize, crc;
     uint16_t nameSize;
@@ -223,7 +223,7 @@ static void RarReadSubComment( RarArchive *z, const uint8_t *hdr, uint16_t headS
 
     packBuf = (uint8_t *)malloc( (size_t)packSize );
     if ( !packBuf ) return;
-    if ( VolSeek( z->c.fp, body, SEEK_SET ) != 0 ||
+    if ( VolSeek( z->c.fp, body ) != 0 ||
          VolRead( packBuf, 1, (size_t)packSize, z->c.fp ) != (size_t)packSize )
     { free( packBuf ); return; }
 
@@ -388,19 +388,20 @@ static int RarOwnTables( void *arc, int n )
  * On success *hdrOut is a malloc'd buffer holding headSize bytes in the clear
  * and *bodyOut is the offset of the data area.  RAR_BLK_END means a clean end
  * of file, which is how a well-formed archive normally finishes and is not an
- * error.
+ * error.  *bodyOut cannot wrap: every byte before it has just been read, and
+ * VOLIO keeps a set under 4 GB.
  */
 #define RAR_BLK_END  (-1)
 
-static int RarReadBlock( RarArchive *z, long pos, uint8_t **hdrOut,
-                         uint16_t *headSizeOut, long *bodyOut )
+static int RarReadBlock( RarArchive *z, uint32_t pos, uint8_t **hdrOut,
+                         uint16_t *headSizeOut, uint32_t *bodyOut )
 {
     uint8_t     *hdr;
     uint16_t     headSize;
     AesCbcState  cbc;
 
     *hdrOut = NULL;
-    if ( VolSeek( z->c.fp, pos, SEEK_SET ) != 0 ) return RAR_BLK_END;
+    if ( VolSeek( z->c.fp, pos ) != 0 ) return RAR_BLK_END;
 
     if ( !z->hdrEncrypted )
     {
@@ -427,7 +428,7 @@ static int RarReadBlock( RarArchive *z, long pos, uint8_t **hdrOut,
     {
         uint8_t salt[ RAR_SALT_LEN ];
         uint8_t first[16];
-        long padded;
+        uint32_t padded;
 
         /* Too little left for a salt, or for the block that must follow it,
          * means the file is CUT SHORT - and that is true whatever the key is,
@@ -451,7 +452,7 @@ static int RarReadBlock( RarArchive *z, long pos, uint8_t **hdrOut,
         headSize = (uint16_t)Rd16( first + 5 );
         if ( headSize < 7 ) return SZ_ERR_BADPASS;
 
-        padded = ( (long)headSize + 15 ) & ~15L;
+        padded = ( (uint32_t)headSize + 15 ) & ~15UL;
         hdr = (uint8_t *)malloc( (size_t)padded );
         if ( !hdr ) return SZ_ERR_MEMORY;
         memcpy( hdr, first, 16 );
@@ -485,7 +486,7 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
 {
     RarArchive *z;
     uint8_t     marker[7];
-    long        pos;
+    uint32_t    pos;
     int         vol;
     int         rc = SZ_OK;
 
@@ -520,8 +521,9 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
      * those back into one entry is the whole job here. */
     for ( vol = 0; vol < z->c.volumes && rc == SZ_OK; vol++ )
     {
-        long volBase = VolVolumeStart( z->c.fp, vol );
-        long volEnd  = volBase + VolVolumeLen( z->c.fp, vol );
+        /* No wrap: VolOpenList refuses a set of 4 GB or more. */
+        uint32_t volBase = VolVolumeStart( z->c.fp, vol );
+        uint32_t volEnd  = volBase + VolVolumeLen( z->c.fp, vol );
 
         if ( vol > 0 )
         {
@@ -530,7 +532,7 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
             /* Later volumes repeat the marker.  If one does not, the name
              * matched but the file is not part of this set - stop rather
              * than parse a stranger. */
-            if ( VolSeek( z->c.fp, volBase, SEEK_SET ) != 0 ||
+            if ( VolSeek( z->c.fp, volBase ) != 0 ||
                  VolRead( m, 1, 7, z->c.fp ) != 7 ||
                  memcmp( m, RAR4_SIG, 6 ) != 0 || m[6] != 0x00 )
             { z->c.volumes = vol; break; }
@@ -543,7 +545,7 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
         uint8_t *hdr;
         uint8_t  type;
         uint16_t flags, headSize;
-        long     body;
+        uint32_t body;
         int      brc;
 
         if ( pos >= volEnd ) break;          /* this volume is done */
@@ -626,8 +628,23 @@ int RarOpenPw( const char *path, const char *pw, RarArchive **out )
             attr     = Rd32( hdr + 28 );
             nameSize = (uint16_t)Rd16( hdr + 26 );
             nameOff  = 32;
-            if ( flags & LHD_LARGE )           /* skip 8 bytes of high sizes */
+            if ( flags & LHD_LARGE )
+            {
+                /* The high halves of both sizes.  A file of 4 GB or more is
+                 * refused whole, as 7z does, rather than listed at its size
+                 * less 4 GB and failed on its CRC.  Both halves all ones is
+                 * RAR's "size unknown" (rar -si), kept as it was. */
+                uint32_t highPack, highUnp;
+
+                if ( headSize < 40 ) { free( hdr ); rc = SZ_ERR_FORMAT; break; }
+                highPack = Rd32( hdr + 32 );
+                highUnp  = Rd32( hdr + 36 );
+                if ( highPack != 0 ||
+                     ( highUnp != 0 &&
+                       !( highUnp == 0xFFFFFFFFUL && unpSize == 0xFFFFFFFFUL ) ) )
+                { free( hdr ); rc = SZ_ERR_TOOBIG; break; }
                 nameOff = 40;
+            }
             if ( nameOff + (int)nameSize > (int)headSize )
                 nameSize = ( headSize > nameOff ) ? (uint16_t)( headSize - nameOff ) : 0;
 
@@ -970,7 +987,7 @@ static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
         unsigned int  toRead, use;
         uint8_t       buf[512];
 
-        out = destDir ? fopen( outPath, "wb" ) : NULL;
+        out = destDir ? PlatOpen( outPath, "wb" ) : NULL;
         if ( destDir && !out ) return SZ_ERR_WRITE;
         while ( remain > 0 )
         {
@@ -1025,7 +1042,7 @@ static int RarExtractIndex( RarArchive *z, int idx, const char *destDir )
          * open is still reported only once the decode and the CRC have
          * passed, with nothing removed; a member that fails with its file
          * open is removed below.  Both as before. */
-        sink.out         = destDir ? fopen( outPath, "wb" ) : NULL;
+        sink.out         = destDir ? PlatOpen( outPath, "wb" ) : NULL;
         sink.crc         = Crc32Init();
         sink.got         = 0;
         sink.writeFailed = 0;
@@ -1161,7 +1178,7 @@ static void SolidOpenNext( SolidSink *s )
                 if ( s->destDir )
                 {
                     ArcMakeDirs( s->outPath, 0 );
-                    s->out = fopen( s->outPath, "wb" );
+                    s->out = PlatOpen( s->outPath, "wb" );
                     if ( !s->out ) { s->rc = SZ_ERR_WRITE; return; }
                 }
                 if ( s->prog && !s->prog( s->user, i, z->c.numEntries, e->name ) )
@@ -1390,7 +1407,7 @@ static int SolidExtract( RarArchive *z, const int *indices, int count,
                 if ( ArcNameVerdict() != ARC_NAME_OK ) continue;
                 if ( !ArcWantWrite( outPath ) ) continue;
                 ArcMakeDirs( outPath, 0 );
-                out = fopen( outPath, "wb" );
+                out = PlatOpen( outPath, "wb" );
                 if ( !out ) continue;
                 fclose( out );
                 SetFileDosMTime( outPath, z->entries[i].modDate,
@@ -1507,14 +1524,14 @@ void RarClose( RarArchive *r )
  * the fixed 13 or 14 bytes.  Whichever span the old CRC matches is the span
  * the new one is computed over, so the archive stays the shape its own
  * readers expect. */
-static int RarDelMain( RarDel *d, uint8_t *hdr, uint16_t headSize, long pos )
+static int RarDelMain( RarDel *d, uint8_t *hdr, uint16_t headSize, uint32_t pos )
 {
     uint16_t flags = (uint16_t)Rd16( hdr + 3 );
     uint16_t stored = (uint16_t)Rd16( hdr );
     uint32_t fixed, span = 0, crc;
 
     if ( !( flags & ( MHD_PROTECT | MHD_AV ) ) )
-        return RarDelCopy( d, pos, (long)headSize );
+        return RarDelCopy( d, pos, (uint32_t)headSize );
 
     fixed = ( flags & MHD_ENCRYPTVER ) ? RAR_MAIN_FIXED + 1 : RAR_MAIN_FIXED;
     if ( (uint16_t)( Crc32Calc( hdr + 2, (uint32_t)headSize - 2 ) & 0xFFFF ) == stored )
@@ -1556,7 +1573,7 @@ static int RarDelWalk( RarDel *d, const char **why )
 {
     RarArchive *z      = (RarArchive *)d->arc;
     int         wasEnc = z->hdrEncrypted;
-    long        pos    = 7;
+    uint32_t    pos    = 7;
     int         entry  = 0;
     int         drop   = 0;      /* the blocks passing belong to a deleted file */
     int         broken = 0;      /* a file with data went since the run began   */
@@ -1573,7 +1590,7 @@ static int RarDelWalk( RarDel *d, const char **why )
         uint8_t  type;
         uint16_t flags, headSize;
         uint32_t dataSize = 0;
-        long     body, end;
+        uint32_t body, end;
         int      keep = !drop;
         int      stop = 0;
         int      brc;
@@ -1591,7 +1608,7 @@ static int RarDelWalk( RarDel *d, const char **why )
             dataSize = Rd32( hdr + 7 );
 
             /* 64-bit sizes: the high half has to be zero, or the data runs
-             * past what a long offset can reach. */
+             * past 4 GB, which no offset here can reach. */
             if ( ( flags & LHD_LARGE ) &&
                  ( headSize < 40 || Rd32( hdr + 32 ) != 0 ) )
             {
@@ -1603,18 +1620,18 @@ static int RarDelWalk( RarDel *d, const char **why )
         else if ( ( flags & LONG_BLOCK ) && headSize >= 11 )
             dataSize = Rd32( hdr + 7 );
 
-        if ( dataSize > (uint32_t)( 0x7FFFFFFFL - body ) )
+        if ( dataSize > 0xFFFFFFFFUL - body )
         { free( hdr ); rc = SZ_ERR_FORMAT; break; }
-        end = body + (long)dataSize;
+        end = body + dataSize;
         if ( end > d->fileLen ) { free( hdr ); rc = SZ_ERR_READ; break; }
 
         if ( type == RAR_MAIN )
         {
             if ( flags & MHD_PASSWORD ) z->hdrEncrypted = wasEnc;
             rc = RarDelMain( d, hdr, headSize, pos );
-            if ( rc == SZ_OK && end > pos + (long)headSize )
-                rc = RarDelCopy( d, pos + (long)headSize,
-                                 end - ( pos + (long)headSize ) );
+            if ( rc == SZ_OK && end > pos + (uint32_t)headSize )
+                rc = RarDelCopy( d, pos + (uint32_t)headSize,
+                                 end - ( pos + (uint32_t)headSize ) );
             keep = 0;                                   /* written above */
         }
         else if ( type == RAR_FILE )

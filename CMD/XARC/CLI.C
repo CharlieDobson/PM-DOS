@@ -390,7 +390,7 @@ static int cli_add( int argc, char **argv )
                 printf( ", %d with a name too long", ArcCompTooLong( job ) );
             }
             if ( ArcCompTooBig( job ) ) {
-                printf( ", %d of 2 GB or more", ArcCompTooBig( job ) );
+                printf( ", %d of %d GB or more", ArcCompTooBig( job ), ArcCompLimitGB() );
             }
             printf( ".\nThe first was %s\n", ArcCompProblem( job ) );
         }
@@ -410,7 +410,7 @@ static int cli_add( int argc, char **argv )
         break;
     case SZ_ERR_TOOBIG:
         printf( "FAILED: too much for one archive (a zip holds 65,535 entries; "
-                "XArc writes up to 2 GB).\n" );
+                "XArc writes up to %d GB).\n", ArcCompLimitGB() );
         break;
     case SZ_ERR_MEMORY:
     case SZ_ERR_NORAM:

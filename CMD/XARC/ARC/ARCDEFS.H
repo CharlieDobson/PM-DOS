@@ -249,9 +249,12 @@ void   ArcMemReportKB( uint32_t *sysFreeKB, uint32_t *largestKB, uint32_t *budge
 #define SZ_MAX_DICT_SIZE    ArcMaxDictSize()
 #define SZ_MAX_BUFFER_SIZE  ArcMaxBufferSize()
 
-/* Streamed, so these bound the format rather than the memory use */
-#define SZ_MAX_UNPACK_SIZE  (1024UL * 1024 * 1024)  /* 7z folder output */
-#define SZ_MAX_PACK_SIZE    (1024UL * 1024 * 1024)  /* 7z folder input  */
+/* Streamed, so these bound the format rather than the memory use: a folder
+ * may be as big as a 32-bit size can say, which is as big as the archive
+ * can be (4 GB - 1).  They were 1 GB until 2026-12-30, which turned away
+ * the solid blocks 7-Zip itself writes for anything over a gigabyte. */
+#define SZ_MAX_UNPACK_SIZE  0xFFFFFFFFUL  /* 7z folder output */
+#define SZ_MAX_PACK_SIZE    0xFFFFFFFFUL  /* 7z folder input  */
 
 /*---- Filesystem-safe output names ----------------------------------------- *
  * Implemented in ARCFILE.C, called by every backend's output-path builder.

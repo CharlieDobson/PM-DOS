@@ -7,6 +7,8 @@
 #define PLATFORM_H
 
 #include <windows.h>
+#include <stdio.h>      /* FILE, for PlatOpen */
+#include <stdint.h>     /* uint32_t, as the backend counts */
 
 /* TRUE on the Explorer shell (Windows 9x / NT 4+), FALSE on Program Manager
  * shells (Win32s on Windows 3.1x, Windows NT 3.x). */
@@ -66,8 +68,9 @@ typedef struct {
                                       volume has long names                 */
     DWORD    attr;                 /* DOS bits: 01 R  02 H  04 S  10 D  20 A */
     DWORD    size;                 /* bytes; 0 for a folder                  */
-    int      tooBig;               /* 2 GB or more: past what the archive
-                                      writer can seek in (a 'long' offset)  */
+    int      tooBig;               /* longer than PlatFileMax: 4 GB or more,
+                                      or 2 GB or more where the system
+                                      cannot reach past 2 GB               */
     WORD     dosDate;              /* last write, local time, MS-DOS packed  */
     WORD     dosTime;
     FILETIME mtime;                /* last write, UTC                        */
@@ -86,5 +89,40 @@ void  PlatFindClose( void *h );
  * archive writer keeps its LZMA dictionary under this, because the match
  * finder reads all over its tables and a paged one runs at disk speed. */
 DWORD PlatPhysFree( void );
+
+/*---- Files of 2 GB to 4 GB ------------------------------------------------- *
+ * A file may run to 4 GB - 1 (FFFFFFFFh bytes), which is what FAT32 holds
+ * and what a zip without Zip64 can address.  The C library's fseek and
+ * ftell take a signed 'long' and stop at 2 GB, so every archive, every file
+ * going into one and every file coming out of one is opened and positioned
+ * through these instead:
+ *   PlatOpen     fopen, able to reach past 2 GB where the system can.  DOS
+ *                7.1 and later want a flag on the open for that (6Ch,
+ *                1000h), or a file stops growing at 2 GB - 1.
+ *   PlatSeek     to an absolute position, 0 to FFFFFFFFh: 0, or -1.
+ *   PlatLength   the file's length in *len: 0; 1 when it is 4 GB or more,
+ *                or past PlatFileMax; -1 when the system will not say.
+ *   PlatTruncate cut the file at len bytes, and leave the stream there: 0,
+ *                or -1.  _chsize takes a signed 'long' too.
+ *   PlatFileMax  the longest file this system can read and write here:
+ *                FFFFFFFFh, or 7FFFFFFFh where nothing past 2 GB can be
+ *                reached (DOS before 7.1, OS/2 without the large-file
+ *                calls).
+ * Nothing reads a position back with ftell: a writer counts what it wrote.
+ *   PLATFORM.C (Win32)  _fseeki64 under Watcom; under MSVC 2.2, fseek to 0
+ *                       (which empties the buffer) and SetFilePointer.
+ *   DOSPLAT.C  (DOS)    6C00h with 1000h on DOS 7.1+; _fseeki64.
+ *   OS2PLAT.C  (OS/2)   _fseeki64, which uses DosSetFilePtrL where the
+ *                       kernel has it.
+ *   PMDOSPLT.C (PM-DOS) the kernel takes any 32-bit position.
+ *--------------------------------------------------------------------------- */
+#define PLAT_FILE_4GB   0xFFFFFFFFUL
+#define PLAT_FILE_2GB   0x7FFFFFFFUL
+
+FILE    *PlatOpen( const char *path, const char *mode );
+int      PlatSeek( FILE *f, uint32_t pos );
+int      PlatLength( FILE *f, uint32_t *len );
+int      PlatTruncate( FILE *f, uint32_t len );
+uint32_t PlatFileMax( void );
 
 #endif /* PLATFORM_H */

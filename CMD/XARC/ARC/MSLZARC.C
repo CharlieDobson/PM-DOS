@@ -21,7 +21,7 @@
 #include "mslzarc.h"
 #include "mszipdec.h"
 #include "huffmsb.h"
-#include "platform.h"   /* SetFileDosMTime */
+#include "platform.h"   /* SetFileDosMTime, PlatOpen */
 
 #define ML_SZDD       1         /* "SZDD": COMPRESS -r                    */
 #define ML_SZQB       2         /* "SZ ": the older QBasic-era variant    */
@@ -61,7 +61,7 @@ struct MslzArchive {
     char      path[SZ_MAX_NAME * 2];
     int       kind;             /* ML_SZDD / ML_SZQB / ML_KWAJ             */
     int       method;           /* ML_M_*, or what the header said         */
-    long      dataStart;
+    uint32_t  dataStart;
     uint32_t  dataLen;          /* from dataStart to the end of the file   */
     int       sizeKnown;
     int       hasLength;        /* sizeKnown from the header, not a decode */
@@ -529,7 +529,7 @@ static int MlDecodeTo( MslzArchive *arc, FILE *outFp, uint32_t limit,
     work = (MlWork *)calloc( 1, sizeof( MlWork ) );
     if ( !work ) return SZ_ERR_MEMORY;
 
-    if ( fseek( arc->fp, arc->dataStart, SEEK_SET ) != 0 )
+    if ( PlatSeek( arc->fp, arc->dataStart ) != 0 )
     {
         free( work );
         return SZ_ERR_READ;
@@ -675,19 +675,23 @@ static void MlField( FILE *fp, char *dst, int max, int keep )
     dst[n] = '\0';
 }
 
-/* The KWAJ header's optional fields, in their fixed order. */
+/* The KWAJ header's optional fields, in their fixed order.  'at' follows
+ * the reads up to the one skip, because PlatSeek goes only to an absolute
+ * place. */
 static int MlKwajFields( MslzArchive *arc, uint32_t flags )
 {
-    FILE   *fp = arc->fp;
-    uint8_t num[4];
-    char    base[9], ext[4];
+    FILE    *fp = arc->fp;
+    uint8_t  num[4];
+    char     base[9], ext[4];
+    uint32_t at = 14;
 
     base[0] = ext[0] = '\0';
-    if ( fseek( fp, 14L, SEEK_SET ) != 0 ) return SZ_ERR_READ;
+    if ( PlatSeek( fp, at ) != 0 ) return SZ_ERR_READ;
 
     if ( flags & KW_HAS_LENGTH )
     {
         if ( fread( num, 1, 4, fp ) != 4 ) return SZ_ERR_FORMAT;
+        at += 4;
         /* COMPRESS 1.11 writes 0xFFFFFFFF here for an EMPTY file.  Taken at
          * its word that is a file of 4 GB that decodes short - "corrupt" -
          * so it is read as no length at all, and the decode finds the 0. */
@@ -698,12 +702,15 @@ static int MlKwajFields( MslzArchive *arc, uint32_t flags )
         }
     }
     if ( flags & KW_HAS_UNK2 )
+    {
         if ( fread( num, 1, 2, fp ) != 2 ) return SZ_ERR_FORMAT;
+        at += 2;
+    }
     if ( flags & KW_HAS_DATA )
     {
         if ( fread( num, 1, 2, fp ) != 2 ) return SZ_ERR_FORMAT;
-        if ( fseek( fp, (long)MlLe16( num ), SEEK_CUR ) != 0 )
-            return SZ_ERR_FORMAT;
+        at += 2 + MlLe16( num );          /* 65557 at most: no wrap */
+        if ( PlatSeek( fp, at ) != 0 ) return SZ_ERR_FORMAT;
     }
     if ( flags & KW_HAS_NAME ) MlField( fp, base, 9, 8 );
     if ( flags & KW_HAS_EXT )  MlField( fp, ext, 4, 3 );
@@ -777,7 +784,8 @@ int MslzOpen( const char *path, MslzArchive **out )
     MslzArchive *arc;
     uint8_t      hdr[14];
     size_t       got;
-    long         fileLen;
+    uint32_t     fileLen;
+    int          lenRc;
     int          missing = 0;
     int          rc      = SZ_OK;
 
@@ -786,11 +794,13 @@ int MslzOpen( const char *path, MslzArchive **out )
     if ( !arc ) return SZ_ERR_MEMORY;
     lstrcpyn( arc->path, path, sizeof( arc->path ) );
 
-    arc->fp = fopen( path, "rb" );
+    arc->fp = PlatOpen( path, "rb" );
     if ( !arc->fp ) { MslzClose( arc ); return SZ_ERR_OPEN; }
-    if ( fseek( arc->fp, 0L, SEEK_END ) != 0 ||
-         ( fileLen = ftell( arc->fp ) ) < 0 ||
-         fseek( arc->fp, 0L, SEEK_SET ) != 0 )
+    /* 4 GB or more, or more than this system can reach, is refused as too
+     * big, the way VolOpen refuses one. */
+    lenRc = PlatLength( arc->fp, &fileLen );
+    if ( lenRc > 0 ) { MslzClose( arc ); return SZ_ERR_TOOBIG; }
+    if ( lenRc < 0 || PlatSeek( arc->fp, 0 ) != 0 )
     { MslzClose( arc ); return SZ_ERR_READ; }
 
     got = fread( hdr, 1, sizeof( hdr ), arc->fp );
@@ -819,7 +829,7 @@ int MslzOpen( const char *path, MslzArchive **out )
     {
         arc->kind      = ML_KWAJ;
         arc->method    = (int)MlLe16( hdr + 8 );
-        arc->dataStart = (long)MlLe16( hdr + 10 );
+        arc->dataStart = MlLe16( hdr + 10 );
         rc = MlKwajFields( arc, MlLe16( hdr + 12 ) );
         if ( rc == SZ_OK && arc->dataStart < 14 ) rc = SZ_ERR_FORMAT;
     }
@@ -829,7 +839,7 @@ int MslzOpen( const char *path, MslzArchive **out )
     if ( rc == SZ_OK && arc->dataStart > fileLen ) rc = SZ_ERR_FORMAT;
     if ( rc != SZ_OK ) { MslzClose( arc ); return rc; }
 
-    arc->dataLen      = (uint32_t)( fileLen - arc->dataStart );
+    arc->dataLen      = fileLen - arc->dataStart;      /* tested just above */
     arc->entry.packed = arc->dataLen;
     if ( arc->kind == ML_SZDD ) MlSzddName( arc, missing );
     MlFileDate( arc );
@@ -920,7 +930,7 @@ static int MslzExtractOne( MslzArchive *arc, const char *destDir )
         if ( MlSameFile( outPath, arc->path ) )     return SZ_ERR_WRITE;
         if ( !ArcWantWrite( outPath ) )           return SZ_OK;
         ArcMakeDirs( outPath, 0 );
-        outFp = fopen( outPath, "wb" );
+        outFp = PlatOpen( outPath, "wb" );
         if ( !outFp ) return SZ_ERR_WRITE;
     }
 

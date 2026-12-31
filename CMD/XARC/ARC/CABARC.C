@@ -74,12 +74,12 @@
 #define CAB_MAX_SET         256       /* cabinets in one set               */
 #define CAB_NAME_MAX        256       /* the longest name field kept        */
 #define CAB_PATH_MAX        ( SZ_MAX_NAME * 2 )
-#define CAB_SCAN_CHUNK      65536L
+#define CAB_SCAN_CHUNK      65536UL
 
 /* One cabinet of the set. */
 typedef struct {
-    long     base;              /* where it starts in the joined stream     */
-    long     embed;             /* how far into its own file it starts     */
+    uint32_t base;              /* where it starts in the joined stream     */
+    uint32_t embed;             /* how far into its own file it starts     */
     uint32_t size;              /* cbCabinet                               */
     uint16_t setId, index;      /* which set, and its place in it          */
     uint16_t flags;
@@ -133,6 +133,19 @@ static uint32_t CabLe32( const uint8_t *ptr )
            ( (uint32_t)ptr[2] << 16 ) | ( (uint32_t)ptr[3] << 24 );
 }
 
+/*---- Positions -------------------------------------------------------------
+ * Where 'off', an offset counted from 'base' (the start of a cabinet), lies
+ * in the joined stream: 0 with it in *pos, or -1 when the sum would pass
+ * FFFFFFFFh.  A cabinet's fields run to FFFFFFFFh, and a sum that wrapped
+ * would land somewhere near the start of the stream instead.
+ *--------------------------------------------------------------------------- */
+static int CabPos( uint32_t base, uint32_t off, uint32_t *pos )
+{
+    if ( off > 0xFFFFFFFFUL - base ) return -1;
+    *pos = base + off;
+    return 0;
+}
+
 /*---- The block checksum ----------------------------------------------------
  * XOR of the data taken as little-endian 32-bit words.  A tail of one to
  * three bytes is folded in BIG-endian - the opposite way round from the rest,
@@ -181,7 +194,7 @@ static int CabReadString( VolFile *fp, char *dst, int keep )
  * no cabinet there; 'strict' adds the reserved-field checks a scan through
  * an .exe needs, where "MSCF" can turn up by accident.
  *--------------------------------------------------------------------------- */
-static int CabReadHeader( VolFile *fp, long at, long avail, int strict,
+static int CabReadHeader( VolFile *fp, uint32_t at, uint32_t avail, int strict,
                           CabVol *vol, char *prevName, char *nextName )
 {
     uint8_t  hdr[CAB_HDR_SIZE];
@@ -192,9 +205,11 @@ static int CabReadHeader( VolFile *fp, long at, long avail, int strict,
     if ( prevName ) prevName[0] = '\0';
     if ( nextName ) nextName[0] = '\0';
 
-    if ( VolSeek( fp, at, SEEK_SET ) != 0 ||
+    if ( VolSeek( fp, at ) != 0 ||
          VolRead( hdr, 1, CAB_HDR_SIZE, fp ) != CAB_HDR_SIZE )
+    {
         return SZ_ERR_SIG;
+    }
     if ( memcmp( hdr, "MSCF", 4 ) != 0 || CabLe32( hdr + 4 ) != 0 )
         return SZ_ERR_SIG;
 
@@ -209,7 +224,7 @@ static int CabReadHeader( VolFile *fp, long at, long avail, int strict,
 
     if ( strict &&
          ( CabLe32( hdr + 12 ) != 0 || CabLe32( hdr + 20 ) != 0 ||
-           vol->size < CAB_HDR_SIZE || (long)vol->size > avail ||
+           vol->size < CAB_HDR_SIZE || vol->size > avail ||
            vol->filesAt < CAB_HDR_SIZE || vol->filesAt >= vol->size ) )
         return SZ_ERR_SIG;
 
@@ -221,13 +236,17 @@ static int CabReadHeader( VolFile *fp, long at, long avail, int strict,
 
     if ( vol->flags & CAB_FLAG_RESERVE )
     {
-        uint8_t res[4];
+        uint8_t  res[4];
+        uint32_t past;
 
         if ( VolRead( res, 1, 4, fp ) != 4 ) return SZ_ERR_READ;
         vol->folderReserve = res[2];
         vol->dataReserve   = res[3];
         pos += 4 + CabLe16( res );
-        if ( VolSeek( fp, at + (long)pos, SEEK_SET ) != 0 ) return SZ_ERR_READ;
+        if ( CabPos( at, pos, &past ) != 0 || VolSeek( fp, past ) != 0 )
+        {
+            return SZ_ERR_READ;
+        }
     }
 
     if ( vol->flags & CAB_FLAG_PREV )
@@ -248,16 +267,19 @@ static int CabReadHeader( VolFile *fp, long at, long avail, int strict,
 }
 
 /* Read one cabinet's header straight from its file. */
-static int CabPeek( const char *path, long at, int strict,
+static int CabPeek( const char *path, uint32_t at, int strict,
                     CabVol *vol, char *prevName, char *nextName )
 {
     VolFile *fp;
-    long     len;
+    uint32_t len;
     int      rc;
 
-    if ( VolOpen( path, &fp ) != SZ_OK ) return SZ_ERR_OPEN;
+    /* A file of 4 GB or more is not unreadable but too big, and says so. */
+    rc = VolOpen( path, &fp );
+    if ( rc != SZ_OK ) return ( rc == SZ_ERR_TOOBIG ) ? rc : SZ_ERR_OPEN;
     len = VolSize( fp );
-    rc  = CabReadHeader( fp, at, len - at, strict, vol, prevName, nextName );
+    rc  = CabReadHeader( fp, at, ( at < len ) ? len - at : 0, strict,
+                         vol, prevName, nextName );
     VolClose( fp );
     vol->embed = at;
     return rc;
@@ -294,7 +316,7 @@ static void CabSibling( char *dst, const char *path, const char *name )
  * its index, so a renamed member, or one inside a self-extractor, still
  * counts as present.
  *--------------------------------------------------------------------------- */
-static int CabFindSet( const char *path, long embed,
+static int CabFindSet( const char *path, uint32_t embed,
                        char *paths, CabVol *vols, int *count )
 {
     CabVol named, cur;
@@ -393,7 +415,7 @@ static int CabReadVolume( CabArchive *cab, int volIdx, int *joinFolder )
     uint32_t *starts   = NULL;
     int       hasFromPrev = 0, hasToNext = 0;
     int       merge, j, k, out, rc = SZ_OK;
-    uint32_t  want;
+    uint32_t  want, at;
 
     map    = (int *)malloc( vol->numFolders * sizeof( int ) );
     starts = (uint32_t *)malloc( ( vol->numFolders + 1 ) * sizeof( uint32_t ) );
@@ -408,7 +430,8 @@ static int CabReadVolume( CabArchive *cab, int volIdx, int *joinFolder )
                    sizeof( CabEntry ) ) )
     { rc = SZ_ERR_MEMORY; goto done; }
 
-    if ( VolSeek( cab->fp, vol->base + (long)vol->filesAt, SEEK_SET ) != 0 )
+    if ( CabPos( vol->base, vol->filesAt, &at ) != 0 ||
+         VolSeek( cab->fp, at ) != 0 )
     { rc = SZ_ERR_READ; goto done; }
     for ( k = 0; k < vol->numFiles; k++ )
     {
@@ -454,7 +477,8 @@ static int CabReadVolume( CabArchive *cab, int volIdx, int *joinFolder )
                    cab->numParts + vol->numFolders, sizeof( CabPart ) ) )
     { rc = SZ_ERR_MEMORY; goto done; }
 
-    if ( VolSeek( cab->fp, vol->base + (long)vol->foldersAt, SEEK_SET ) != 0 )
+    if ( CabPos( vol->base, vol->foldersAt, &at ) != 0 ||
+         VolSeek( cab->fp, at ) != 0 )
     { rc = SZ_ERR_READ; goto done; }
     for ( j = 0; j < vol->numFolders; j++ )
     {
@@ -465,7 +489,7 @@ static int CabReadVolume( CabArchive *cab, int volIdx, int *joinFolder )
         if ( VolRead( rec, 1, CAB_FOLDER_SIZE, cab->fp ) != CAB_FOLDER_SIZE )
         { rc = SZ_ERR_READ; goto done; }
         if ( vol->folderReserve &&
-             VolSeek( cab->fp, (long)vol->folderReserve, SEEK_CUR ) != 0 )
+             VolSkip( cab->fp, (uint32_t)vol->folderReserve ) != 0 )
         { rc = SZ_ERR_READ; goto done; }
 
         part->vol       = volIdx;
@@ -547,7 +571,7 @@ done:
 }
 
 /*---- Opening ---------------------------------------------------------------*/
-static int CabOpenAt( const char *path, long embed, CabArchive **out )
+static int CabOpenAt( const char *path, uint32_t embed, CabArchive **out )
 {
     CabArchive  *cab;
     char        *paths = NULL;
@@ -566,15 +590,25 @@ static int CabOpenAt( const char *path, long embed, CabArchive **out )
     if ( rc != SZ_OK ) goto fail;
 
     for ( i = 0; i < count; i++ ) list[i] = paths + i * CAB_PATH_MAX;
+    /* A set that adds up to 4 GB or more cannot be joined into one stream,
+     * and that is too big, not a cabinet missing. */
     rc = VolOpenList( (const char *const *)list, count, &cab->fp );
-    if ( rc != SZ_OK ) { rc = SZ_ERR_VOLUME; goto fail; }
+    if ( rc != SZ_OK )
+    {
+        if ( rc != SZ_ERR_TOOBIG ) rc = SZ_ERR_VOLUME;
+        goto fail;
+    }
 
     cab->vols = (CabVol *)malloc( count * sizeof( CabVol ) );
     if ( !cab->vols ) { rc = SZ_ERR_MEMORY; goto fail; }
     memcpy( cab->vols, vols, count * sizeof( CabVol ) );
     cab->numVols = count;
     for ( i = 0; i < count; i++ )
-        cab->vols[i].base = VolVolumeStart( cab->fp, i ) + cab->vols[i].embed;
+    {
+        if ( CabPos( VolVolumeStart( cab->fp, i ), cab->vols[i].embed,
+                     &cab->vols[i].base ) != 0 )
+        { rc = SZ_ERR_READ; goto fail; }
+    }
 
     for ( i = 0; i < count && rc == SZ_OK; i++ )
         rc = CabReadVolume( cab, i, &joinFolder );
@@ -611,7 +645,7 @@ int CabProbe( const uint8_t *sig, int len )
 
 int CabOpen( const char *path, CabArchive **out )
 {
-    return CabOpenAt( path, 0L, out );
+    return CabOpenAt( path, 0, out );
 }
 
 /* A cabinet somewhere inside the file: IExpress packages and Microsoft's
@@ -622,24 +656,26 @@ int CabOpenScan( const char *path, CabArchive **out )
 {
     VolFile *fp;
     uint8_t *buf;
-    long     len, base;
-    int      rc = SZ_ERR_SIG;
+    uint32_t len, base;
+    int      rc;
 
     *out = NULL;
-    if ( VolOpen( path, &fp ) != SZ_OK ) return SZ_ERR_OPEN;
+    rc = VolOpen( path, &fp );
+    if ( rc != SZ_OK ) return ( rc == SZ_ERR_TOOBIG ) ? rc : SZ_ERR_OPEN;
+    rc  = SZ_ERR_SIG;
     len = VolSize( fp );
     buf = (uint8_t *)malloc( CAB_SCAN_CHUNK + CAB_HDR_SIZE );
     if ( !buf ) { VolClose( fp ); return SZ_ERR_MEMORY; }
 
-    for ( base = 0; base < len && rc != SZ_OK; base += CAB_SCAN_CHUNK )
+    for ( base = 0; base < len && rc != SZ_OK; )
     {
-        long want = len - base;
-        long got, i;
+        uint32_t want = len - base;
+        uint32_t got, i;
 
         if ( want > CAB_SCAN_CHUNK + CAB_HDR_SIZE )
             want = CAB_SCAN_CHUNK + CAB_HDR_SIZE;
-        if ( VolSeek( fp, base, SEEK_SET ) != 0 ) break;
-        got = (long)VolRead( buf, 1, (uint32_t)want, fp );
+        if ( VolSeek( fp, base ) != 0 ) break;
+        got = VolRead( buf, 1, want, fp );
 
         for ( i = 0; i + CAB_HDR_SIZE <= got && i < CAB_SCAN_CHUNK; i++ )
         {
@@ -656,6 +692,11 @@ int CabOpenScan( const char *path, CabArchive **out )
                 break;
             }
         }
+
+        /* The last chunk of a file near 4 GB would take base round past
+         * FFFFFFFFh to 0, and the scan would start over for ever. */
+        if ( CAB_SCAN_CHUNK >= len - base ) break;
+        base += CAB_SCAN_CHUNK;
     }
 
     free( buf );
@@ -734,7 +775,7 @@ typedef struct {
     int         method;
     int         part;           /* which of the folder's parts             */
     uint32_t    block;          /* blocks of it already read               */
-    long        nextAt;         /* the next CFDATA, in the joined stream   */
+    uint32_t    nextAt;         /* the next CFDATA, in the joined stream   */
     MszipDec   *mszip;
     LzxDec     *lzx;
     QtmDec     *qtm;
@@ -765,7 +806,10 @@ static int CrOpen( CabArchive *cab, int folder, CabReader *rd )
     rd->cab    = cab;
     rd->folder = folder;
     rd->method = fold->type & CAB_COMP_MASK;
-    rd->nextAt = cab->vols[part->vol].base + (long)part->dataAt;
+    if ( CabPos( cab->vols[part->vol].base, part->dataAt, &rd->nextAt ) != 0 )
+    {
+        return SZ_ERR_READ;         /* past where any stream reaches */
+    }
 
     switch ( rd->method )
     {
@@ -808,25 +852,33 @@ static int CrNextBlock( CabReader *rd )
             if ( ++rd->part >= fold->numParts ) return SZ_ERR_DATA;
             part = &rd->cab->parts[fold->firstPart + rd->part];
             rd->block  = 0;
-            rd->nextAt = rd->cab->vols[part->vol].base + (long)part->dataAt;
+            if ( CabPos( rd->cab->vols[part->vol].base, part->dataAt,
+                         &rd->nextAt ) != 0 )
+            {
+                return SZ_ERR_READ;
+            }
             continue;
         }
         vol = &rd->cab->vols[part->vol];
 
-        if ( VolSeek( rd->cab->fp, rd->nextAt, SEEK_SET ) != 0 ||
+        if ( VolSeek( rd->cab->fp, rd->nextAt ) != 0 ||
              VolRead( hdr, 1, CAB_DATA_SIZE, rd->cab->fp ) != CAB_DATA_SIZE )
+        {
             return SZ_ERR_READ;
+        }
         csum   = CabLe32( hdr );
         cbData = CabLe16( hdr + 4 );
         outLen = CabLe16( hdr + 6 );
         if ( have + cbData > CAB_BLOCK_IN || outLen > CAB_BLOCK_OUT )
             return SZ_ERR_DATA;
 
-        if ( VolSeek( rd->cab->fp,
-                      rd->nextAt + CAB_DATA_SIZE + vol->dataReserve,
-                      SEEK_SET ) != 0 ||
+        /* Past the reserved bytes from the end of the header; VolSkip will
+         * not go past FFFFFFFFh. */
+        if ( VolSkip( rd->cab->fp, (uint32_t)vol->dataReserve ) != 0 ||
              VolRead( rd->inBuf + have, 1, cbData, rd->cab->fp ) != cbData )
+        {
             return SZ_ERR_READ;
+        }
 
         if ( csum == 0 )
             rd->cab->bareBlocks++;          /* the writer chose not to */
@@ -837,7 +889,8 @@ static int CrNextBlock( CabReader *rd )
             rd->cab->sumBlocks++;
 
         have       += cbData;
-        rd->nextAt += CAB_DATA_SIZE + vol->dataReserve + (long)cbData;
+        /* Where the reads above left the stream, so it cannot wrap. */
+        rd->nextAt += CAB_DATA_SIZE + vol->dataReserve + cbData;
         rd->block++;
         if ( outLen != 0 ) break;      /* 0: the rest is in the next cabinet */
     }
@@ -935,7 +988,7 @@ static int CabExtractEntry( CabReader *rd, const CabEntry *ent,
     if ( destDir )
     {
         ArcMakeDirs( outPath, 0 );
-        out = fopen( outPath, "wb" );
+        out = PlatOpen( outPath, "wb" );
         if ( !out ) return SZ_ERR_WRITE;
     }
 
@@ -1153,7 +1206,8 @@ void CabClose( CabArchive *cab )
 #define CAB_PACK_CAP    ( CAB_BLOCK_OUT + 16 )      /* "CK" + deflate, stored at worst */
 #define CAB_REC_CAP     ( CAB_FILE_SIZE + 1024 )    /* one CFFILE: the spec allows a
                                                        256-byte name; this is generous */
-#define CAB_SIZE_MAX    0x7FFFFFFFUL                /* cbCabinet, as far as a long seeks */
+#define CAB_SIZE_MAX    0x7FFFFFFFUL                /* cbCabinet: FCI's CB_MAX_DISK, the
+                                                       format's documented limit       */
 #define CAB_MAX_BLOCKS  65535UL                     /* cCFData is 16 bits              */
 
 #define CD_DROP         0
@@ -1369,17 +1423,20 @@ static int CdCopyFolder( CabArchive *cab, const CabFolder *fold, CabWriter *cw )
 {
     const CabPart *part = &cab->parts[fold->firstPart];
     const CabVol  *vol  = &cab->vols[part->vol];
-    long           at   = vol->base + (long)part->dataAt;
+    uint32_t       at;
     unsigned       k;
     int            rc;
 
+    if ( CabPos( vol->base, part->dataAt, &at ) != 0 ) return SZ_ERR_READ;
     for ( k = 0; k < part->numBlocks; k++ )
     {
         uint32_t cbData, rest;
 
-        if ( VolSeek( cab->fp, at, SEEK_SET ) != 0 ||
+        if ( VolSeek( cab->fp, at ) != 0 ||
              VolRead( cw->copy, 1, CAB_DATA_SIZE, cab->fp ) != CAB_DATA_SIZE )
+        {
             return SZ_ERR_READ;
+        }
         cbData = CabLe16( cw->copy + 4 );
 
         /* 8 + 255 + 65535 at most, inside CAB_BLOCK_IN. */
@@ -1390,7 +1447,7 @@ static int CdCopyFolder( CabArchive *cab, const CabFolder *fold, CabWriter *cw )
         rc = CwWrite( cw, cw->copy, CAB_DATA_SIZE + rest );
         if ( rc == SZ_OK ) rc = CwWork( cw, cbData );
         if ( rc != SZ_OK ) return rc;
-        at += (long)( CAB_DATA_SIZE + rest );
+        at += CAB_DATA_SIZE + rest;     /* just read, so it cannot wrap */
     }
     cw->blocks = part->numBlocks;
     return SZ_OK;
@@ -1481,11 +1538,15 @@ static int CdFiles( CabArchive *cab, const uint8_t *del, const CdFold *folds,
                     const uint32_t *newOff, uint8_t *rec, FILE *out, uint32_t *bytes )
 {
     const CabVol *vol = &cab->vols[0];
+    uint32_t      at;
     int           k;
 
     *bytes = 0;
-    if ( VolSeek( cab->fp, vol->base + (long)vol->filesAt, SEEK_SET ) != 0 )
+    if ( CabPos( vol->base, vol->filesAt, &at ) != 0 ||
+         VolSeek( cab->fp, at ) != 0 )
+    {
         return SZ_ERR_READ;
+    }
 
     for ( k = 0; k < vol->numFiles; k++ )
     {
@@ -1644,7 +1705,7 @@ static int CdWrite( CabArchive *cab, const uint8_t *del, CdFold *folds,
     uint32_t     *newOff = NULL;
     uint8_t      *rec    = NULL;
     uint8_t       hdr[CAB_HDR_SIZE + 4];
-    uint32_t      hdrLen, filesAt, fileBytes, dataStart, left;
+    uint32_t      hdrLen, filesAt, fileBytes, dataStart, left, tableEnd;
     int           reserve, needDefl = 0, count = 0, pos, i, j, rc;
 
     order  = (CabOrder *)malloc( (size_t)kept * sizeof( CabOrder ) );
@@ -1740,8 +1801,9 @@ static int CdWrite( CabArchive *cab, const uint8_t *del, CdFold *folds,
     rc = CwTell( cw );
     if ( rc != SZ_OK ) goto done;
 
-    /* And back to the start for the tables. */
-    if ( fseek( out, 0L, SEEK_SET ) != 0 ) { rc = SZ_ERR_WRITE; goto done; }
+    /* And back to the start for the tables.  What they take is counted as
+     * they go out, and has to come to the room left for them. */
+    if ( PlatSeek( out, 0 ) != 0 ) { rc = SZ_ERR_WRITE; goto done; }
     memset( hdr, 0, sizeof( hdr ) );
     memcpy( hdr, "MSCF", 4 );
     CabPut32( hdr + 8, cw->at );
@@ -1761,6 +1823,7 @@ static int CdWrite( CabArchive *cab, const uint8_t *del, CdFold *folds,
     }
     if ( fwrite( hdr, 1, (size_t)hdrLen, out ) != (size_t)hdrLen )
     { rc = SZ_ERR_WRITE; goto done; }
+    tableEnd = hdrLen;
 
     for ( j = 0; j < cab->numFolders; j++ )
     {
@@ -1772,27 +1835,33 @@ static int CdWrite( CabArchive *cab, const uint8_t *del, CdFold *folds,
         CabPut16( frec + 6, folds[j].type );
         if ( fwrite( frec, 1, CAB_FOLDER_SIZE, out ) != CAB_FOLDER_SIZE )
         { rc = SZ_ERR_WRITE; goto done; }
+        tableEnd += CAB_FOLDER_SIZE;
 
-        /* The folder's reserved bytes come along, from the old record. */
+        /* The folder's reserved bytes come along, from the old record.  The
+         * open read every record in front of them, so 'off' cannot wrap. */
         if ( vol->folderReserve )
         {
-            long   at   = vol->base + (long)vol->foldersAt +
-                          (long)j * ( CAB_FOLDER_SIZE + vol->folderReserve ) +
-                          CAB_FOLDER_SIZE;
-            size_t size = (size_t)vol->folderReserve;
+            uint32_t off  = vol->foldersAt + CAB_FOLDER_SIZE +
+                            (uint32_t)j * ( CAB_FOLDER_SIZE + vol->folderReserve );
+            uint32_t at;
+            size_t   size = (size_t)vol->folderReserve;
 
-            if ( VolSeek( cab->fp, at, SEEK_SET ) != 0 ||
+            if ( CabPos( vol->base, off, &at ) != 0 ||
+                 VolSeek( cab->fp, at ) != 0 ||
                  VolRead( rec, 1, (uint32_t)size, cab->fp ) != (uint32_t)size )
             { rc = SZ_ERR_READ; goto done; }
             if ( fwrite( rec, 1, size, out ) != size )
             { rc = SZ_ERR_WRITE; goto done; }
+            tableEnd += (uint32_t)size;
         }
     }
 
     rc = CdFiles( cab, del, folds, newOff, rec, out, &fileBytes );
-    if ( rc == SZ_OK &&
-         ( ftell( out ) != (long)dataStart || fflush( out ) != 0 ) )
+    tableEnd += fileBytes;
+    if ( rc == SZ_OK && ( tableEnd != dataStart || fflush( out ) != 0 ) )
+    {
         rc = SZ_ERR_WRITE;
+    }
 
 done:
     if ( cw->defl ) DeflFree( cw->defl );

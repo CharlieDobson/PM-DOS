@@ -338,16 +338,23 @@ void check_init( CHECK *chk, int fg, int bg, const char *label, int row, int col
 
 void check_draw( const CHECK *chk )
 {
-    char out[56];
+    df_text( chk->row + 1, chk->col + 1, chk->checked ? "[X] " : "[ ] ", chk->fg, chk->bg );
+    if ( chk->focus ) {
+        df_text( chk->row + 1, chk->col + 5, chk->label, FOCUS_FG, FOCUS_BG );
+    } else {
+        df_hot_text( chk->row + 1, chk->col + 5, chk->label, chk->hot, chk->fg, chk->bg );
+    }
+}
 
-    sprintf( out, "[%c] %s", chk->checked ? 'X' : ' ', chk->label );
-    df_text( chk->row + 1, chk->col + 1, out, chk->fg, chk->bg );
+static int check_hit( const CHECK *chk, int x, int y )
+{
+    return y == chk->row && x >= chk->col && x <= chk->end_col;
 }
 
 int check_event( CHECK *chk, const EVENT *ev )
 {
-    if ( ev->kind == EV_MOUSE && (ev->press & LEFT_BUTTON) && ev->y == chk->row
-         && ev->x >= chk->col && ev->x <= chk->end_col ) {
+    if ( (ev->kind == EV_MOUSE && (ev->press & LEFT_BUTTON) && check_hit( chk, ev->x, ev->y ))
+         || (ev->kind == EV_KEY && chk->focus && ev->key == ' ') ) {
         chk->checked = !chk->checked;
         check_draw( chk );
         return 1;
@@ -364,23 +371,58 @@ void radio_init( RADIO *rad, int fg, int bg, int row, int col )
     rad->col = col;
 }
 
-void radio_add( RADIO *rad, const char *label )
+void radio_add( RADIO *rad, const char *label, char key )
 {
     if ( rad->count < RG_MAX ) {
         strncpy( rad->item[rad->count], label, sizeof( rad->item[0] ) - 1 );
+        rad->key[rad->count] = key;
         rad->count++;
     }
 }
 
+/* the chosen item shows the focus while the set has it; every other
+   label shows its letter */
 void radio_draw( const RADIO *rad )
 {
-    char out[56];
-    int at;
+    int at, row;
 
     for ( at = 0; at < rad->count; at++ ) {
-        sprintf( out, "(%c) %s", at == rad->chosen ? '*' : ' ', rad->item[at] );
-        df_text( rad->row + 1 + at, rad->col + 1, out, rad->fg, rad->bg );
+        row = rad->row + 1 + at;
+        df_text( row, rad->col + 1, at == rad->chosen ? "(*) " : "( ) ", rad->fg, rad->bg );
+        if ( rad->focused && at == rad->chosen ) {
+            df_text( row, rad->col + 5, rad->item[at], FOCUS_FG, FOCUS_BG );
+        } else {
+            df_hot_text( row, rad->col + 5, rad->item[at], rad->key[at], rad->fg, rad->bg );
+        }
     }
+}
+
+/* the item at a cell, or -1 */
+static int radio_hit( const RADIO *rad, int x, int y )
+{
+    int at = y - rad->row;
+
+    if ( at < 0 || at >= rad->count || x < rad->col
+         || x > rad->col + 3 + (int)strlen( rad->item[at] ) ) {
+        return -1;
+    }
+    return at;
+}
+
+/* the item a letter names, or -1 */
+static int radio_find( const RADIO *rad, int letter )
+{
+    int at;
+
+    if ( letter <= 0 || letter >= 0x100 ) {
+        return -1;
+    }
+    for ( at = 0; at < rad->count; at++ ) {
+        if ( rad->key[at] && toupper( letter ) == toupper( (unsigned char)rad->key[at] ) ) {
+            return at;
+        }
+    }
+    return -1;
 }
 
 /* a click picks a line and gives the arrows to the set, as the
@@ -393,9 +435,8 @@ int radio_event( RADIO *rad, const EVENT *ev )
         if ( !(ev->press & LEFT_BUTTON) ) {
             return 0;
         }
-        at = ev->y - rad->row;
-        if ( at < 0 || at >= rad->count || ev->x < rad->col
-             || ev->x > rad->col + 3 + (int)strlen( rad->item[at] ) ) {
+        at = radio_hit( rad, ev->x, ev->y );
+        if ( at < 0 ) {
             return 0;
         }
         rad->focused = 1;
@@ -405,6 +446,12 @@ int radio_event( RADIO *rad, const EVENT *ev )
     }
     if ( ev->kind != EV_KEY || !rad->focused ) {
         return 0;
+    }
+    at = radio_find( rad, ev->key );
+    if ( at >= 0 ) {
+        rad->chosen = at;
+        radio_draw( rad );
+        return 1;
     }
     if ( ev->key == KEY_UP ) {
         if ( rad->chosen > 0 ) {
@@ -421,6 +468,279 @@ int radio_event( RADIO *rad, const EVENT *ev )
         return 1;
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* the Tab order of one dialog (DOSFORMS.CPP's DfFocusRing): DFORMS.H  */
+/* says what each key does                                             */
+/* ------------------------------------------------------------------ */
+
+void ring_init( RING *ring )
+{
+    memset( ring, 0, sizeof( *ring ) );
+    ring->current = -1;
+    ring->pressed = -1;
+}
+
+int ring_add( RING *ring, int kind, void *ctl, char hot )
+{
+    if ( ctl == NULL || ring->count >= RING_MAX ) {
+        return -1;
+    }
+    ring->kind[ring->count] = kind;
+    ring->ctl[ring->count] = ctl;
+    ring->hot[ring->count] = (char)toupper( (unsigned char)hot );
+    return ring->count++;
+}
+
+static void ring_mark( RING *ring, int index, int on )
+{
+    switch ( ring->kind[index] ) {
+    case RC_FIELD:
+        ((FIELD *)ring->ctl[index])->focus = on;
+        break;
+    case RC_BUTTON:
+        ((BUTTON *)ring->ctl[index])->focus = on;
+        break;
+    case RC_CHECK:
+        ((CHECK *)ring->ctl[index])->focus = on;
+        break;
+    default:
+        ((RADIO *)ring->ctl[index])->focused = on;
+        break;
+    }
+}
+
+static void ring_draw( RING *ring, int index )
+{
+    switch ( ring->kind[index] ) {
+    case RC_FIELD:
+        field_draw( (FIELD *)ring->ctl[index] );
+        break;
+    case RC_BUTTON:
+        button_draw( (BUTTON *)ring->ctl[index] );
+        break;
+    case RC_CHECK:
+        check_draw( (CHECK *)ring->ctl[index] );
+        break;
+    default:
+        radio_draw( (RADIO *)ring->ctl[index] );
+        break;
+    }
+}
+
+/* the control's own response to a key or a click */
+static int ring_offer( RING *ring, int index, const EVENT *ev )
+{
+    switch ( ring->kind[index] ) {
+    case RC_FIELD:
+        return field_event( (FIELD *)ring->ctl[index], ev );
+    case RC_CHECK:
+        return check_event( (CHECK *)ring->ctl[index], ev );
+    case RC_RADIO:
+        return radio_event( (RADIO *)ring->ctl[index], ev );
+    }
+    return 0;
+}
+
+static int ring_hit( RING *ring, int index, int x, int y )
+{
+    switch ( ring->kind[index] ) {
+    case RC_FIELD:
+        return field_hit( (FIELD *)ring->ctl[index], x, y );
+    case RC_BUTTON:
+        return button_hit( (BUTTON *)ring->ctl[index], x, y );
+    case RC_CHECK:
+        return check_hit( (CHECK *)ring->ctl[index], x, y );
+    }
+    return radio_hit( (RADIO *)ring->ctl[index], x, y ) >= 0;
+}
+
+/* does the letter belong to the control: the one given to ring_add, or
+   its own */
+static int ring_has( RING *ring, int index, char letter )
+{
+    const CHECK *chk;
+
+    if ( ring->hot[index] == letter ) {
+        return 1;
+    }
+    switch ( ring->kind[index] ) {
+    case RC_BUTTON:
+        return toupper( (unsigned char)((BUTTON *)ring->ctl[index])->hot ) == letter;
+    case RC_CHECK:
+        chk = (const CHECK *)ring->ctl[index];
+        return chk->hot && toupper( (unsigned char)chk->hot ) == letter;
+    case RC_RADIO:
+        return radio_find( (RADIO *)ring->ctl[index], letter ) >= 0;
+    }
+    return 0;
+}
+
+void ring_start( RING *ring, int index )
+{
+    int at;
+
+    if ( index < 0 || index >= ring->count ) {
+        index = ring->count > 0 ? 0 : -1;
+    }
+    for ( at = 0; at < ring->count; at++ ) {
+        ring_mark( ring, at, at == index );
+    }
+    ring->current = index;
+}
+
+void ring_focus( RING *ring, int index )
+{
+    int was = ring->current;
+
+    if ( index < 0 || index >= ring->count || index == was ) {
+        return;
+    }
+    ring->current = index;
+    if ( was >= 0 ) {
+        ring_mark( ring, was, 0 );
+        ring_draw( ring, was );
+    }
+    ring_mark( ring, index, 1 );
+    ring_draw( ring, index );
+}
+
+static void ring_next( RING *ring )
+{
+    if ( ring->count > 0 ) {
+        ring_focus( ring, (ring->current + 1) % ring->count );
+    }
+}
+
+static void ring_prev( RING *ring )
+{
+    if ( ring->count > 0 ) {
+        ring_focus( ring, ring->current <= 0 ? ring->count - 1 : ring->current - 1 );
+    }
+}
+
+/* an access letter: the focus goes there, and a button is pressed while
+   a check box is toggled and a set of choices takes the item named */
+static int ring_fire( RING *ring, int index, char letter )
+{
+    CHECK *chk;
+    RADIO *rad;
+    int at;
+
+    ring_focus( ring, index );
+    switch ( ring->kind[index] ) {
+    case RC_BUTTON:
+        ring->pressed = index;
+        return RING_PRESSED;
+    case RC_CHECK:
+        chk = (CHECK *)ring->ctl[index];
+        chk->checked = !chk->checked;
+        check_draw( chk );
+        break;
+    case RC_RADIO:
+        rad = (RADIO *)ring->ctl[index];
+        at = radio_find( rad, letter );
+        if ( at >= 0 ) {
+            rad->chosen = at;
+            radio_draw( rad );
+        }
+        break;
+    }
+    return RING_USED;
+}
+
+static int ring_find( RING *ring, char letter )
+{
+    int at;
+
+    for ( at = 0; at < ring->count; at++ ) {
+        if ( ring_has( ring, at, letter ) ) {
+            return at;
+        }
+    }
+    return -1;
+}
+
+int ring_key( RING *ring, int key )
+{
+    int kind = ring->current >= 0 ? ring->kind[ring->current] : -1, at;
+    char letter;
+    EVENT ev;
+
+    ring->pressed = -1;
+    if ( ring->count < 1 || key == 0 ) {
+        return RING_UNUSED;
+    }
+    if ( key == KEY_TAB ) {
+        ring_next( ring );
+        return RING_USED;
+    }
+    if ( key == KEY_SHTAB ) {
+        ring_prev( ring );
+        return RING_USED;
+    }
+    if ( kind == RC_BUTTON && (key == KEY_ENTER || key == ' ') ) {
+        ring->pressed = ring->current;
+        return RING_PRESSED;
+    }
+    letter = (char)alt_letter( key );
+    if ( letter ) {
+        at = ring_find( ring, letter );
+        return at >= 0 ? ring_fire( ring, at, letter ) : RING_UNUSED;
+    }
+    /* a button is offered no keys: Enter and Space are above, and its
+       letter is found below like any other control's */
+    if ( kind >= 0 && kind != RC_BUTTON ) {
+        memset( &ev, 0, sizeof( ev ) );
+        ev.kind = EV_KEY;
+        ev.key = key;
+        if ( ring_offer( ring, ring->current, &ev ) ) {
+            return RING_USED;
+        }
+    }
+    if ( kind == RC_FIELD ) {
+        return RING_UNUSED;
+    }
+    if ( key > 0 && key < 0x80 && isalnum( key ) ) {
+        letter = (char)toupper( key );
+        at = ring_find( ring, letter );
+        if ( at >= 0 ) {
+            return ring_fire( ring, at, letter );
+        }
+    }
+    if ( key == KEY_LEFT || key == KEY_UP ) {
+        ring_prev( ring );
+        return RING_USED;
+    }
+    if ( key == KEY_RIGHT || key == KEY_DOWN ) {
+        ring_next( ring );
+        return RING_USED;
+    }
+    return RING_UNUSED;
+}
+
+int ring_click( RING *ring, const EVENT *ev )
+{
+    int at;
+
+    ring->pressed = -1;
+    if ( ev->kind != EV_MOUSE || !(ev->press & LEFT_BUTTON) ) {
+        return RING_UNUSED;
+    }
+    for ( at = 0; at < ring->count; at++ ) {
+        if ( !ring_hit( ring, at, ev->x, ev->y ) ) {
+            continue;
+        }
+        ring_focus( ring, at );
+        if ( ring->kind[at] == RC_BUTTON ) {
+            ring->pressed = at;
+            return RING_PRESSED;
+        }
+        ring_offer( ring, at, ev );     /* the field's cursor, the box's tick */
+        return RING_USED;
+    }
+    return RING_UNUSED;
 }
 
 /* ------------------------------------------------------------------ */

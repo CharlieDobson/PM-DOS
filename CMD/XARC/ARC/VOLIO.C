@@ -22,35 +22,57 @@
 #include <stdlib.h>
 #include <string.h>
 #include "volio.h"
+#include "platform.h"     /* PlatOpen, PlatSeek, PlatLength */
 
 #define VOL_MAX_VOLUMES  999    /* .001 .. .999; past that the set is refused */
 #define VOL_MAX_PATH     260
 
 struct VolFile {
-    FILE  *fp;          /* the ONE open handle, on volume cur          */
-    int    cur;         /* which volume fp is on, -1 when none         */
-    long   fpos;        /* where in that volume fp is, -1 when unknown */
-    int    n;           /* volumes joined (1 = ordinary single file)   */
-    int    isSet;       /* the name is <base>.<digits>, set or not      */
-    long   total;       /* bytes across all of them                    */
-    long   pos;         /* logical position in the joined stream       */
-    long  *start;       /* [n] logical offset each volume begins at    */
-    long  *len;         /* [n] length of each volume                   */
-    char **name;        /* [n] path of each volume                     */
+    FILE     *fp;       /* the ONE open handle, on volume cur          */
+    int       cur;      /* which volume fp is on, -1 when none         */
+    int       fknown;   /* 0 when where fp is in its volume is unknown */
+    uint32_t  fpos;     /* where in that volume fp is, when fknown     */
+    int       n;        /* volumes joined (1 = ordinary single file)   */
+    int       isSet;    /* the name is <base>.<digits>, set or not      */
+    uint32_t  total;    /* bytes across all of them                    */
+    uint32_t  pos;      /* logical position in the joined stream       */
+    uint32_t *start;    /* [n] logical offset each volume begins at    */
+    uint32_t *len;      /* [n] length of each volume                   */
+    char    **name;     /* [n] path of each volume                     */
 };
 
 /*--- helpers --------------------------------------------------------------*/
 
-static long VolFileLength( const char *path )
+/* A file's length: SZ_OK, SZ_ERR_OPEN when it cannot be read, or
+ * SZ_ERR_TOOBIG when it is 4 GB or more, or longer than this system can
+ * reach (PlatFileMax). */
+static int VolFileLength( const char *path, uint32_t *len )
 {
-    FILE *f = fopen( path, "rb" );
-    long  n;
+    FILE *f = PlatOpen( path, "rb" );
+    int   rc;
 
-    if ( !f ) return -1L;
-    if ( fseek( f, 0L, SEEK_END ) != 0 ) { fclose( f ); return -1L; }
-    n = ftell( f );
+    *len = 0;
+    if ( !f ) return SZ_ERR_OPEN;
+    rc = PlatLength( f, len );
     fclose( f );
-    return n;
+    if ( rc > 0 ) return SZ_ERR_TOOBIG;
+    return ( rc == 0 ) ? SZ_OK : SZ_ERR_OPEN;
+}
+
+/* Lay the volumes end to end: start[i] and the total.  SZ_ERR_TOOBIG when
+ * they add up to more than one 32-bit position can reach. */
+static int VolLayOut( VolFile *v )
+{
+    int i;
+
+    v->total = 0;
+    for ( i = 0; i < v->n; i++ )
+    {
+        if ( v->len[i] > 0xFFFFFFFFUL - v->total ) return SZ_ERR_TOOBIG;
+        v->start[i] = v->total;
+        v->total   += v->len[i];
+    }
+    return SZ_OK;
 }
 
 /* Is path of the form <something>.<digits> with at least three digits?
@@ -115,10 +137,11 @@ static int VolSelect( VolFile *v, int idx )
     if ( idx < 0 || idx >= v->n ) return 0;
     if ( v->cur == idx && v->fp )  return 1;
     if ( v->fp ) { fclose( v->fp ); v->fp = NULL; }
-    v->fp = fopen( v->name[idx], "rb" );
+    v->fp = PlatOpen( v->name[idx], "rb" );
     if ( !v->fp ) { v->cur = -1; return 0; }
-    v->cur  = idx;
-    v->fpos = 0;
+    v->cur    = idx;
+    v->fpos   = 0;
+    v->fknown = 1;
     return 1;
 }
 
@@ -127,15 +150,15 @@ static int VolSelect( VolFile *v, int idx )
 int VolOpen( const char *path, VolFile **out )
 {
     VolFile *v;
-    char     buf[VOL_MAX_PATH];
-    int      at, width, i, count;
-    long     lenOne;
-    long    *found = NULL;      /* each volume's length, as it was found */
+    char      buf[VOL_MAX_PATH];
+    int       at, width, i, count, rc;
+    uint32_t  lenOne;
+    uint32_t *found = NULL;     /* each volume's length, as it was found */
 
     *out = NULL;
 
-    lenOne = VolFileLength( path );
-    if ( lenOne < 0 ) return SZ_ERR_OPEN;
+    rc = VolFileLength( path, &lenOne );
+    if ( rc != SZ_OK ) return rc;
 
     v = (VolFile *)calloc( 1, sizeof( VolFile ) );
     if ( !v ) return SZ_ERR_MEMORY;
@@ -152,14 +175,15 @@ int VolOpen( const char *path, VolFile **out )
          * lengths are kept, so each volume is opened once here and not
          * again below; without the memory for them, they are measured
          * again below as before. */
-        found = (long *)malloc( VOL_MAX_VOLUMES * sizeof( long ) );
+        found = (uint32_t *)malloc( VOL_MAX_VOLUMES * sizeof( uint32_t ) );
         for ( i = 1; i <= VOL_MAX_VOLUMES; i++ )
         {
-            long l;
+            uint32_t l;
 
             if ( !VolMakeName( path, at, width, i, buf, VOL_MAX_PATH ) ) break;
-            l = VolFileLength( buf );
-            if ( l < 0 ) break;
+            rc = VolFileLength( buf, &l );
+            if ( rc == SZ_ERR_TOOBIG ) { free( found ); free( v ); return rc; }
+            if ( rc != SZ_OK ) break;
             if ( found ) found[i - 1] = l;
             count = i;
         }
@@ -171,8 +195,8 @@ int VolOpen( const char *path, VolFile **out )
         /* Not a split set (or a set of one): behave as the plain file. */
         v->n     = 1;
         v->name  = (char **)calloc( 1, sizeof( char * ) );
-        v->start = (long *)calloc( 1, sizeof( long ) );
-        v->len   = (long *)calloc( 1, sizeof( long ) );
+        v->start = (uint32_t *)calloc( 1, sizeof( uint32_t ) );
+        v->len   = (uint32_t *)calloc( 1, sizeof( uint32_t ) );
         if ( !v->name || !v->start || !v->len )
         { VolFreeArrays( v ); free( v ); return SZ_ERR_MEMORY; }
         v->name[0] = (char *)malloc( strlen( path ) + 1 );
@@ -187,28 +211,27 @@ int VolOpen( const char *path, VolFile **out )
     {
         v->n     = count;
         v->name  = (char **)calloc( (size_t)count, sizeof( char * ) );
-        v->start = (long *)calloc( (size_t)count, sizeof( long ) );
-        v->len   = (long *)calloc( (size_t)count, sizeof( long ) );
+        v->start = (uint32_t *)calloc( (size_t)count, sizeof( uint32_t ) );
+        v->len   = (uint32_t *)calloc( (size_t)count, sizeof( uint32_t ) );
         if ( !v->name || !v->start || !v->len )
         { free( found ); VolFreeArrays( v ); free( v ); return SZ_ERR_MEMORY; }
 
-        v->total = 0;
         for ( i = 0; i < count; i++ )
         {
-            long l;
+            uint32_t l = 0;
 
             VolMakeName( path, at, width, i + 1, buf, VOL_MAX_PATH );
             v->name[i] = (char *)malloc( strlen( buf ) + 1 );
             if ( !v->name[i] )
             { free( found ); VolFreeArrays( v ); free( v ); return SZ_ERR_MEMORY; }
             strcpy( v->name[i], buf );
-            l = found ? found[i] : VolFileLength( buf );
-            if ( l < 0 ) l = 0;
-            v->start[i] = v->total;
-            v->len[i]   = l;
-            v->total   += l;
+            if ( found ) l = found[i];
+            else if ( VolFileLength( buf, &l ) != SZ_OK ) l = 0;
+            v->len[i] = l;
         }
         free( found );
+        if ( VolLayOut( v ) != SZ_OK )
+        { VolFreeArrays( v ); free( v ); return SZ_ERR_TOOBIG; }
     }
 
     v->pos = 0;
@@ -221,7 +244,7 @@ int VolOpen( const char *path, VolFile **out )
 int VolOpenList( const char *const *paths, int n, VolFile **out )
 {
     VolFile *v;
-    int      i;
+    int      i, rc;
 
     *out = NULL;
     if ( n < 1 ) return SZ_ERR_OPEN;
@@ -232,26 +255,22 @@ int VolOpenList( const char *const *paths, int n, VolFile **out )
     v->n     = n;
     v->isSet = ( n > 1 );
     v->name  = (char **)calloc( (size_t)n, sizeof( char * ) );
-    v->start = (long *)calloc( (size_t)n, sizeof( long ) );
-    v->len   = (long *)calloc( (size_t)n, sizeof( long ) );
+    v->start = (uint32_t *)calloc( (size_t)n, sizeof( uint32_t ) );
+    v->len   = (uint32_t *)calloc( (size_t)n, sizeof( uint32_t ) );
     if ( !v->name || !v->start || !v->len )
     { VolFreeArrays( v ); free( v ); return SZ_ERR_MEMORY; }
 
-    v->total = 0;
     for ( i = 0; i < n; i++ )
     {
-        long l;
-
         v->name[i] = (char *)malloc( strlen( paths[i] ) + 1 );
         if ( !v->name[i] )
         { VolFreeArrays( v ); free( v ); return SZ_ERR_MEMORY; }
         strcpy( v->name[i], paths[i] );
-        l = VolFileLength( paths[i] );
-        if ( l < 0 ) { VolFreeArrays( v ); free( v ); return SZ_ERR_OPEN; }
-        v->start[i] = v->total;
-        v->len[i]   = l;
-        v->total   += l;
+        rc = VolFileLength( paths[i], &v->len[i] );
+        if ( rc != SZ_OK ) { VolFreeArrays( v ); free( v ); return rc; }
     }
+    if ( VolLayOut( v ) != SZ_OK )
+    { VolFreeArrays( v ); free( v ); return SZ_ERR_TOOBIG; }
 
     v->pos = 0;
     if ( !VolSelect( v, 0 ) )
@@ -277,22 +296,25 @@ uint32_t VolRead( void *buf, uint32_t size, uint32_t count, VolFile *v )
     uint32_t got  = 0;
 
     if ( !v || size == 0 || count == 0 ) return 0;
+    if ( count > 0xFFFFFFFFUL / size ) return 0;
     want = size * count;
 
     while ( got < want )
     {
         int      idx = -1;
         int      i;
-        long     inVol;
+        uint32_t inVol;
         uint32_t chunk;
         uint32_t n;
 
-        if ( v->pos >= v->total ) break;
+        if ( v->pos >= v->total ) break;     /* a position past the end: nothing */
 
         /* The volume already open first: the volumes do not overlap, so
-         * when it holds pos it is the one the search would find. */
+         * when it holds pos it is the one the search would find.  Written
+         * as "pos - start < len", which cannot wrap: start + len of the
+         * last volume can be 4 GB exactly. */
         if ( v->cur >= 0 && v->pos >= v->start[v->cur] &&
-             v->pos < v->start[v->cur] + v->len[v->cur] )
+             v->pos - v->start[v->cur] < v->len[v->cur] )
         {
             idx = v->cur;
         }
@@ -300,7 +322,7 @@ uint32_t VolRead( void *buf, uint32_t size, uint32_t count, VolFile *v )
         {
             for ( i = 0; i < v->n; i++ )
             {
-                if ( v->pos >= v->start[i] && v->pos < v->start[i] + v->len[i] )
+                if ( v->pos >= v->start[i] && v->pos - v->start[i] < v->len[i] )
                 { idx = i; break; }
             }
         }
@@ -309,24 +331,25 @@ uint32_t VolRead( void *buf, uint32_t size, uint32_t count, VolFile *v )
 
         /* No seek when the file is there already, after a whole read. */
         inVol = v->pos - v->start[idx];
-        if ( inVol != v->fpos )
+        if ( !v->fknown || inVol != v->fpos )
         {
-            if ( fseek( v->fp, inVol, SEEK_SET ) != 0 ) { v->fpos = -1; break; }
-            v->fpos = inVol;
+            if ( PlatSeek( v->fp, inVol ) != 0 ) { v->fknown = 0; break; }
+            v->fpos   = inVol;
+            v->fknown = 1;
         }
 
-        chunk = (uint32_t)( v->len[idx] - inVol ); /* left in this volume */
+        chunk = v->len[idx] - inVol;               /* left in this volume */
         if ( chunk > want - got ) chunk = want - got;
 
         n = (uint32_t)fread( p + got, 1, chunk, v->fp );
         got    += n;
-        v->pos += (long)n;
+        v->pos += n;
         if ( n != chunk )                          /* short: stop here */
         {
-            v->fpos = -1;
+            v->fknown = 0;
             break;
         }
-        v->fpos = inVol + (long)n;
+        v->fpos = inVol + n;
     }
 
     return got / size;
@@ -497,32 +520,32 @@ int VolRarNextName( const char *cur, char *buf, int buflen )
 
 /*--- positioning ----------------------------------------------------------*/
 
-int VolSeek( VolFile *v, long off, int whence )
+/* Past the end is legal, as with stdio: a read there gets nothing. */
+int VolSeek( VolFile *v, uint32_t pos )
 {
-    long target;
-
     if ( !v ) return -1;
-    if ( whence == SEEK_SET )      target = off;
-    else if ( whence == SEEK_CUR ) target = v->pos + off;
-    else if ( whence == SEEK_END ) target = v->total + off;
-    else                           return -1;
-
-    if ( target < 0 ) return -1;
-    v->pos = target;            /* past the end is legal, as with stdio */
+    v->pos = pos;
     return 0;
 }
 
-long VolTell( VolFile *v )  { return v ? v->pos   : -1L; }
-long VolSize( VolFile *v )  { return v ? v->total : 0L;  }
-int  VolCount( VolFile *v ) { return v ? v->n     : 0;   }
-int  VolIsSet( VolFile *v )  { return v ? v->isSet : 0;   }
-
-long VolVolumeStart( VolFile *v, int i )
+int VolSkip( VolFile *v, uint32_t n )
 {
-    return ( v && i >= 0 && i < v->n ) ? v->start[i] : 0L;
+    if ( !v || n > 0xFFFFFFFFUL - v->pos ) return -1;
+    v->pos += n;
+    return 0;
 }
 
-long VolVolumeLen( VolFile *v, int i )
+uint32_t VolTell( VolFile *v ) { return v ? v->pos   : 0; }
+uint32_t VolSize( VolFile *v ) { return v ? v->total : 0; }
+int      VolCount( VolFile *v ) { return v ? v->n    : 0; }
+int      VolIsSet( VolFile *v ) { return v ? v->isSet : 0; }
+
+uint32_t VolVolumeStart( VolFile *v, int i )
 {
-    return ( v && i >= 0 && i < v->n ) ? v->len[i] : 0L;
+    return ( v && i >= 0 && i < v->n ) ? v->start[i] : 0;
+}
+
+uint32_t VolVolumeLen( VolFile *v, int i )
+{
+    return ( v && i >= 0 && i < v->n ) ? v->len[i] : 0;
 }

@@ -252,7 +252,8 @@ struct _xa_file {
     unsigned size;              /* of buf */
     unsigned pos;
     unsigned len;
-    long     base;              /* the file offset buf[0] stands for */
+    uint32_t base;              /* the file offset buf[0] stands for: a
+                                   position is 32 bits unsigned, to 4 GB */
     int      ungot;             /* text mode's look past a CR, or -1 */
     FILE    *next;              /* every file open, for exit's flush */
 };
@@ -304,18 +305,23 @@ static int raw_write( int handle, const void *buf, uint32_t len )
     return regs.eax == len ? 0 : -1;    /* short: the disk is full */
 }
 
-/* 42h, the native form: the offset in ECX, the new position in EAX */
-static long raw_seek( int handle, long offset, int whence )
+/* 42h, the native form: the offset in ECX, the new position in EAX.  Every
+   32-bit position is one (INT21.INC f42_set), so the answer comes back in
+   *now and the return says only whether it worked: 0, or -1. */
+static int raw_seek( int handle, uint32_t offset, int whence, uint32_t *now )
 {
     REGS regs;
 
     xa_clear( &regs );
     regs.ebx = (uint32_t)handle;
-    regs.ecx = (uint32_t)offset;
+    regs.ecx = offset;
     if ( xa_dos( &regs, 0x4200 | (uint32_t)(whence & 3) ) ) {
-        return -1L;
+        return -1;
     }
-    return (long)regs.eax;
+    if ( now != NULL ) {
+        *now = regs.eax;
+    }
+    return 0;
 }
 
 static int raw_close( int handle )
@@ -404,11 +410,8 @@ FILE *fopen( const char *path, const char *mode )
     fp->buf = (uint8_t *)(fp + 1);
     fp->size = BUFSIZ;
     fp->ungot = -1;
-    if ( mode[0] == 'a' ) {
-        fp->base = raw_seek( handle, 0, SEEK_END );
-        if ( fp->base < 0 ) {
-            fp->base = 0;
-        }
+    if ( mode[0] == 'a' && raw_seek( handle, 0, SEEK_END, &fp->base ) != 0 ) {
+        fp->base = 0;
     }
     fp->next = open_files;
     open_files = fp;
@@ -420,18 +423,18 @@ FILE *fopen( const char *path, const char *mode )
 static int settle( FILE *fp )
 {
     int rc = 0;
-    long at;
+    uint32_t at;
 
     if ( fp->state == ST_WRITE ) {
         if ( raw_write( fp->handle, fp->buf, fp->pos ) != 0 ) {
             fp->flags |= XF_ERR;
             rc = EOF;
         }
-        fp->base += (long)fp->pos;
+        fp->base += fp->pos;
     } else if ( fp->state == ST_READ ) {
-        at = fp->base + (long)fp->pos - (fp->ungot >= 0 ? 1 : 0);
+        at = fp->base + fp->pos - (fp->ungot >= 0 ? 1 : 0);
         if ( fp->pos != fp->len || fp->ungot >= 0 ) {
-            raw_seek( fp->handle, at, SEEK_SET );
+            raw_seek( fp->handle, at, SEEK_SET, NULL );
         }
         fp->base = at;
         fp->ungot = -1;
@@ -505,7 +508,7 @@ static int raw_getc( FILE *fp )
         fp->state = ST_READ;
     }
     if ( fp->pos >= fp->len ) {
-        fp->base += (long)fp->len;
+        fp->base += fp->len;
         fp->pos = fp->len = 0;
         if ( raw_read( fp->handle, fp->buf, fp->size, &got ) != 0 ) {
             fp->flags |= XF_ERR;
@@ -613,7 +616,7 @@ size_t fread( void *buf, size_t size, size_t count, FILE *fp )
             done += take;
             continue;
         }
-        fp->base += (long)fp->len;
+        fp->base += fp->len;
         fp->pos = fp->len = 0;
         if ( want - done >= fp->size ) {
             /* big: straight into the caller's memory */
@@ -621,7 +624,7 @@ size_t fread( void *buf, size_t size, size_t count, FILE *fp )
                 fp->flags |= XF_ERR;
                 break;
             }
-            fp->base += (long)got;
+            fp->base += got;
             if ( got < want - done ) {
                 fp->flags |= XF_EOF;        /* short: the end came first */
             }
@@ -701,7 +704,7 @@ size_t fwrite( const void *buf, size_t size, size_t count, FILE *fp )
                 fp->flags |= XF_ERR;
                 break;
             }
-            fp->base += (long)(want - done);
+            fp->base += want - done;
             done = want;
             break;
         }
@@ -740,42 +743,100 @@ int puts( const char *text )
     return fputc( '\n', stdout );
 }
 
-long ftell( FILE *fp )
+/* where the stream is, as 32 bits unsigned - ftell's answer, without the
+   'long' that turns 2 GB and over negative */
+static uint32_t position( FILE *fp )
 {
     if ( fp->state == ST_READ ) {
-        return fp->base + (long)fp->pos - (fp->ungot >= 0 ? 1 : 0);
+        return fp->base + fp->pos - (fp->ungot >= 0 ? 1 : 0);
     }
     if ( fp->state == ST_WRITE ) {
-        return fp->base + (long)fp->pos;
+        return fp->base + fp->pos;
     }
     return fp->base;
 }
 
-int fseek( FILE *fp, long offset, int whence )
+long ftell( FILE *fp )
 {
-    long target, now;
+    return (long)position( fp );
+}
 
-    if ( whence == SEEK_CUR ) {
-        offset += ftell( fp );
-        whence = SEEK_SET;
-    }
+/* to an absolute position, any of the 32-bit ones: PlatSeek (PMDOSPLT.C)
+   comes here for the backend, which works to 4 GB - 1 */
+int xa_seek_to( FILE *fp, uint32_t target )
+{
+    uint32_t now;
+
     /* inside what has been read already: no call at all, which is how a
        reader that steps back over a header costs nothing */
-    if ( fp->state == ST_READ && whence == SEEK_SET && fp->ungot < 0
-         && offset >= fp->base && offset <= fp->base + (long)fp->len ) {
-        fp->pos = (unsigned)(offset - fp->base);
+    if ( fp->state == ST_READ && fp->ungot < 0
+         && target >= fp->base && target - fp->base <= fp->len ) {
+        fp->pos = (unsigned)(target - fp->base);
         fp->flags &= ~XF_EOF;
         return 0;
     }
     if ( settle( fp ) ) {
         return -1;
     }
-    target = whence == SEEK_SET ? offset : 0;
-    if ( whence == SEEK_SET && target < 0 ) {
+    if ( raw_seek( fp->handle, target, SEEK_SET, &now ) != 0 ) {
+        fp->flags |= XF_ERR;
         return -1;
     }
-    now = raw_seek( fp->handle, whence == SEEK_SET ? target : offset, whence );
-    if ( now < 0 ) {
+    fp->base = now;
+    fp->flags &= ~XF_EOF;
+    return 0;
+}
+
+/* the file's length, with what is waiting to be written counted: 0, or -1 */
+int xa_length( FILE *fp, uint32_t *len )
+{
+    uint32_t at;
+
+    if ( settle( fp ) ) {
+        return -1;
+    }
+    at = fp->base;
+    if ( raw_seek( fp->handle, 0, SEEK_END, len ) != 0 ) {
+        return -1;
+    }
+    return raw_seek( fp->handle, at, SEEK_SET, NULL );
+}
+
+/* cut the file at "len" and leave the stream there, as _chsize does but
+   with the 32-bit position unsigned: 0, or -1 */
+int xa_truncate( FILE *fp, uint32_t len )
+{
+    REGS regs;
+
+    if ( settle( fp ) || raw_seek( fp->handle, len, SEEK_SET, NULL ) != 0 ) {
+        return -1;
+    }
+    xa_clear( &regs );
+    regs.ebx = (uint32_t)fp->handle;
+    regs.ecx = 0;
+    regs.edx = (uint32_t)&regs;
+    if ( xa_dos( &regs, 0x4000 ) ) {
+        return -1;
+    }
+    fp->base = len;
+    fp->flags &= ~XF_EOF;
+    return 0;
+}
+
+int fseek( FILE *fp, long offset, int whence )
+{
+    uint32_t now;
+
+    if ( whence == SEEK_CUR ) {
+        return xa_seek_to( fp, position( fp ) + (uint32_t)offset );
+    }
+    if ( whence == SEEK_SET ) {
+        return offset < 0 ? -1 : xa_seek_to( fp, (uint32_t)offset );
+    }
+    if ( settle( fp ) ) {
+        return -1;
+    }
+    if ( raw_seek( fp->handle, (uint32_t)offset, whence, &now ) != 0 ) {
         fp->flags |= XF_ERR;
         return -1;
     }
@@ -799,8 +860,10 @@ int  fileno( FILE *fp )     { return fp->handle; }
 int _chsize( int handle, long size )
 {
     REGS regs;
+    uint32_t now;
 
-    if ( raw_seek( handle, size, SEEK_SET ) != size ) {
+    if ( size < 0 || raw_seek( handle, (uint32_t)size, SEEK_SET, &now ) != 0
+         || now != (uint32_t)size ) {
         return -1;
     }
     xa_clear( &regs );

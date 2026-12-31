@@ -211,30 +211,6 @@ static void run_item( int which )
     }
 }
 
-/* Alt+letter: a zero and the letter's scan code */
-static int alt_letter( int key )
-{
-    static const char row1[] = "QWERTYUIOP";
-    static const char row2[] = "ASDFGHJKL";
-    static const char row3[] = "ZXCVBNM";
-    int scan;
-
-    if ( (key & 0xFF00) != 0x100 ) {
-        return 0;
-    }
-    scan = key & 0xFF;
-    if ( scan >= 0x10 && scan <= 0x19 ) {
-        return row1[scan - 0x10];
-    }
-    if ( scan >= 0x1E && scan <= 0x26 ) {
-        return row2[scan - 0x1E];
-    }
-    if ( scan >= 0x2C && scan <= 0x32 ) {
-        return row3[scan - 0x2C];
-    }
-    return 0;
-}
-
 static int column_for( int letter )
 {
     int at;

@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdarg.h>
+#include <stdint.h>
 
 typedef struct _xa_file FILE;
 
@@ -35,6 +36,9 @@ size_t fread( void *buf, size_t size, size_t count, FILE *fp );
 size_t fwrite( const void *buf, size_t size, size_t count, FILE *fp );
 int    fseek( FILE *fp, long offset, int whence );
 long   ftell( FILE *fp );
+int    xa_seek_to( FILE *fp, uint32_t target );     /* any 32-bit position */
+int    xa_length( FILE *fp, uint32_t *len );        /* 0, or -1 */
+int    xa_truncate( FILE *fp, uint32_t len );       /* 0, or -1 */
 void   rewind( FILE *fp );
 int    fflush( FILE *fp );
 int    fgetc( FILE *fp );
