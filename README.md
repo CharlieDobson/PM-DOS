@@ -1,14 +1,19 @@
 # PM-DOS
-A protected-mode 32bit disk operating system
+A protected-mode 32bit disk operating system.
 
 ## Project Goal
 A fully backward compatible protected mode DOS with native 32bit
 application support.
 
-## Target System Requirements
+## Why build such a thing?
+PM-DOS is uniquely positioned to allow system integrators, IT professionals
+and hobbyists a way to utilize a familiar command line interface and to build
+applications that can break the 640K memory barrier of traditional MS-DOS
+platforms.
+
+## Target Minimum System Requirements
 - 80386 CPU
 - 4MB of RAM
-- 4MB hard disk space (will vary based on included utils)
 
 ## Features
 - FAT12, FAT16, FAT32 and exFAT file systems, with long file names
@@ -34,11 +39,9 @@ to BIN and the diskette images to IMAGES.  MKHD.CMD then makes the
 FAT16 and FAT32 hard disk images in IMAGES.
 
 ## Sources
-Comments that cite DOS4SRC mean Microsoft's MS-DOS 4.0 source code,
+MS-DOS 4.0 source code was used to help with backward compatibility,
 released under the MIT License at https://github.com/microsoft/MS-DOS
 (its v4.0\src folder: DOS4SRC dos\file.asm is v4.0/src/DOS/FILE.ASM).
-Where a comment says what MS-DOS 6.22 does and gives a date, that is
-what MS-DOS 6.22 did when it was run.
 
 ## Code from elsewhere
 CMD\XARC\ARC\RAR3DEC.C and RAR3DEC.H adapt the decompression code of
