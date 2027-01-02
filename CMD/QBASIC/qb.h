@@ -684,6 +684,22 @@ void  gfx_show( void );             /* the program's graphics again */
 void  gfx_cls( int how );
 int   gfx_view_on( void );          /* a graphics VIEW is set */
 
+/* CALL ABSOLUTE, between the compiler and MACH.C's rtf_CALLABS */
+#define ABS_MAXARGS 32          /* arguments before the offset */
+#define ABS_STRING  0x10000L    /* on an argument's size: a string variable's descriptor */
+
+/* MOUSE.C: the mouse a program's machine code reaches through INT 33h,
+   whose pointer goes with the program's screen */
+void  mou_run_reset( void );        /* a run starts */
+void  mou_keep( void );             /* the editor is about to take the screen */
+void  mou_editor( void );           /* ...and has it */
+void  mou_program( void );          /* the program's screen is back */
+void  mou_exit( void );             /* QBASIC is leaving */
+void  mou_mode_before( void );      /* the program is about to set a screen mode */
+void  mou_mode_after( void );       /* ...and has */
+int   mou_draw_begin( int x0, int y0, int x1, int y1 );  /* the picture's pixels, about to be shown */
+void  mou_draw_end( int began );
+
 /* a DRAW or PLAY string being read */
 typedef struct {
     const char  *text;

@@ -851,6 +851,9 @@ kbss_stop:
                                         ; API is the device interface and
                                         ; there was never another route to
                                         ; it
+        INCLUDE CLIP.INC                ; after VDM.INC: the clipboard,
+                                        ; whose INT 2Fh half answers a
+                                        ; guest
         INCLUDE WINDOWS.INC             ; after VDM.INC: the 2Fh half of
         INCLUDE PARK.INC                ; and after it: leaving
                                         ; protected mode for good,

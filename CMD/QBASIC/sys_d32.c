@@ -15,6 +15,7 @@
  *   VGA BIOS scales them
  *   2524h, 59h      a drive that will not answer: DOSINT.ASM's INT 24h
  *                   handler fails the call and writes the error down
+ *   INT 33h         whole, for the machine code a BASIC program runs
  */
 #include "d32sys.h"
 #include "sys.h"
@@ -209,6 +210,35 @@ int sys_video_palette_get( int first, int count, uint8_t *entries )
     regs.edi = (uint32_t)entries;
     call21( &regs, F1( 0x1F, 4 ) );
     return !CF( regs );
+}
+
+/* ------------------------------------------------------------------ */
+/* the mouse, for a BASIC program's machine code                       */
+/* ------------------------------------------------------------------ */
+
+/* INT 33h with the program's registers.  The kernel's driver takes a
+   pointer as an offset in EDX: "block" is what the program's ES:DX
+   meant, brought into QBASIC's own memory by MOUSE.C. */
+void sys_mouse_call( MREGS *regs, void *block )
+{
+    REGS full;
+
+    clear( &full );
+    full.eax = regs->ax;
+    full.ebx = regs->bx;
+    full.ecx = regs->cx;
+    full.edx = block != NULL ? (uint32_t)block : regs->dx;
+    full.esi = regs->si;
+    full.edi = regs->di;
+    int33( &full );
+    regs->ax = (uint16_t)full.eax;
+    regs->bx = (uint16_t)full.ebx;
+    regs->cx = (uint16_t)full.ecx;
+    if ( block == NULL ) {
+        regs->dx = (uint16_t)full.edx;
+    }
+    regs->si = (uint16_t)full.esi;
+    regs->di = (uint16_t)full.edi;
 }
 
 /* ------------------------------------------------------------------ */

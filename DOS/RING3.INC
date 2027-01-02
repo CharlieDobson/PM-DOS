@@ -823,6 +823,8 @@ rpf_own:
         je      rpf_dbg
         cmp     ax,2Bh * 256 + 0F1h
         je      rpf_imem
+        cmp     ax,2Fh * 256 + 0F1h
+        je      rpf_clip
         cmp     ax,10h * 256 + 0F0h
         je      rpf_rawkeys
         jmp     vdm_flags
@@ -1003,6 +1005,21 @@ rpf_xmem:
         je      rpf_out
         mov     bl,P_SI
         cmp     byte ptr [ebp+F_EAX+2],XMF_PUT
+        je      rpf_out
+        xor     bl,bl
+        ret
+
+; F1h/2Fh, the clipboard: CLF_PUT reads the bytes at ESI and CLF_GET
+; answers into EDI.  EBX is a format and ECX a count - numbers both -
+; and the other two carry no pointer.
+rpf_clip:
+        mov     bl,P_SI
+        cmp     byte ptr [ebp+F_EAX+2],CLF_PUT
+        je      rpf_out
+        cmp     byte ptr [ebp+F_EAX+2],CLF_SET
+        je      rpf_out
+        mov     bl,P_DI
+        cmp     byte ptr [ebp+F_EAX+2],CLF_GET
         je      rpf_out
         xor     bl,bl
         ret

@@ -2737,10 +2737,20 @@ usb_enum_ready:
         mov     byte ptr [usb_enumdev],0FFh
         cmp     byte ptr [ebx+USBD_CLASS],USBC_MOUSE
         jne     ut_out
+        ; Three buttons, whichever mouse the machine had first: a USB
+        ; mouse's report has a bit for each (ms_buttons).
+        mov     byte ptr ds:[ms_usbmouse],1
+        ; A mouse whose reports have room for a fourth byte is taken to
+        ; have a wheel: the fourth byte is where a boot-protocol mouse
+        ; puts one, and a mouse with nothing to put there sends three
+        ; or leaves the byte at zero (usbhid_mouse).
+        cmp     word ptr [ebx+USBD_MAXPIN],4
+        jb      uer_nowheel
+        or      byte ptr ds:[ms_haswheel],MSW_USB
+uer_nowheel:
         cmp     byte ptr ds:[ms_hw],MS_NONE
         jne     ut_out
         mov     byte ptr ds:[ms_hw],MS_USB      ; the machine has a mouse now
-        mov     byte ptr ds:[ms_nbtn],3
         jmp     ut_out
 
 ;--- usb_enum_other - configured, but nothing this kernel drives

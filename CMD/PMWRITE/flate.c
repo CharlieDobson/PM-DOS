@@ -556,6 +556,33 @@ int zlib_inflate_mem( const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32
     return 1;
 }
 
+int zlib_inflate_part( const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *dst_len )
+{
+    INFL *infl;
+    int   ok;
+
+    *dst_len = 0;
+    if ( dst == NULL || !zlib_header( src, src_len ) ) {
+        return 0;
+    }
+    infl = (INFL *)try_alloc( sizeof( INFL ) );
+    if ( infl == NULL ) {
+        return 0;
+    }
+    mem_set( infl, 0, sizeof( INFL ) );
+    infl->src = src + 2;
+    infl->src_len = src_len - 2;
+    infl->dst = dst;
+    infl->cap = dst_cap;
+    /* a byte is counted only once it is in "dst", so the count is good
+       wherever the decoder stopped */
+    ok = infl_run( infl );
+    *dst_len = infl->used;
+    ok = ok && zlib_sum_ok( src, src_len, infl->pos, dst, infl->used );
+    xfree( infl );
+    return ok;
+}
+
 uint8_t *zlib_inflate_alloc( const uint8_t *src, uint32_t src_len, uint32_t *out_len, uint32_t max_len )
 {
     uint8_t *made = NULL;

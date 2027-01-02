@@ -1415,8 +1415,15 @@ the PATH.  Setup puts both files in the PM-DOS directory.
 
 Programs written for QBasic 1.1 run unchanged.  PM-DOS has no real
 mode, so PEEK, POKE and DEF SEG only reach the program's own
-variables, the screen and the BIOS data area, and CALL ABSOLUTE gives
-"Advanced feature unavailable".  Arrays can be larger than 64K.
+variables, the screen and the BIOS data area.  CALL ABSOLUTE runs 8086
+machine code, and the code can call the mouse driver (interrupt 33h)
+but no other interrupt.  Arrays can be larger than 64K.
+
+{b}Sample program{p}
+
+CHECKERS.BAS is a game of checkers against the computer, played with
+the keyboard or the mouse.  Setup puts CHECKERS.BAS in the PM-DOS
+directory.
 
 {b}Making an .EXE file{p}
 
@@ -1438,6 +1445,10 @@ To start QBasic:
 To run a program and return to DOS when it executes SYSTEM:
 
     qbasic /run games\nibbles
+
+To play checkers:
+
+    qbasic /run c:\dos\checkers
 #topic RAMDISK.SYS
 Uses part of the computer's memory as a disk drive.
 
@@ -2391,6 +2402,10 @@ so when it loads.  The dates are checked against this computer's clock.
 
 Connections use TLS 1.3 when the server offers it, and TLS 1.2
 otherwise.  Servers with RSA and with ECDSA certificates both work.
+
+TCPIP.SYS keeps memory for four HTTPS connections at a time, about
+920K.  If that much memory is not free when TCPIP.SYS loads, TCPIP.SYS
+keeps memory for fewer connections.
 
 {b}Mistakes on the line{p}
 

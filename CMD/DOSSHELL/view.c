@@ -280,6 +280,10 @@ void view_file( const char *path )
             continue;
         }
         if ( key == K_MOUSE ) {
+            if ( mouse.kind == ME_WHEEL ) {     /* WHEEL_LINES lines a notch */
+                scroll_to( (long)top + (long)mouse.wheel * WHEEL_LINES );
+                continue;
+            }
             if ( (mouse.kind == ME_DOWN || mouse.kind == ME_DOUBLE) && mouse.col == scr_cols - 1 ) {
                 part = sbar_hit( 2, scr_rows - 2, 0, (int)top, rows, (int)total_lines(), mouse.row );
                 scroll_to( part == SB_UP ? (long)top - 1 : part == SB_DOWN ? (long)top + 1

@@ -865,11 +865,36 @@ static int status_word( const char *word )
     return scr_word_at( status_text, 1, word, mouse.col );
 }
 
+/* the wheel: the window under the pointer - the active one, with the
+   pointer on neither - scrolls as its arrows scroll it, WHEEL_LINES
+   lines a notch */
+static void app_wheel( void )
+{
+    VIEW *view = &views[active];
+    int index, steps = mouse.wheel * WHEEL_LINES, part = steps < 0 ? VH_UP : VH_DOWN;
+
+    for ( index = 0; index < nviews; index++ ) {
+        if ( mouse.row >= views[index].row && mouse.row < views[index].row + views[index].height ) {
+            view = &views[index];
+        }
+    }
+    if ( steps < 0 ) {
+        steps = -steps;
+    }
+    while ( steps-- > 0 ) {
+        view_scroll_part( view, part, 0, 0 );
+    }
+}
+
 static void app_mouse( void )
 {
     VIEW *view;
     int index, part, cmd;
 
+    if ( mouse.kind == ME_WHEEL ) {
+        app_wheel();
+        return;
+    }
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;                             /* nothing was pressed here */
     }

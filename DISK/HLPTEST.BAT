@@ -37,6 +37,11 @@ HELP < C:\TESTS\HL4.KEY
 SET HLPPOLL=
 TYPE HL6.SCR
 
+ECHO === HL5: HELP DIR - the wheel in the text and in the help box
+SET HLPTEST=C:\HLPT\HL7.SCR
+HELP DIR < C:\TESTS\HL5.KEY
+TYPE HL7.SCR
+
 ECHO === HELP /H, HL1 again: as many lines as the display has
 SET HLPTEST=C:\HLPT\HL4.SCR
 HELP /H < C:\TESTS\HL1.KEY

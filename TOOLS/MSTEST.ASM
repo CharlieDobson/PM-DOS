@@ -40,10 +40,23 @@ INJ     MACRO   btn, mx, my
         int     21h
         ENDM
 
-; one value on the current line: what came back, and what should have
+; the wheel turned, as if the mouse had said so: notches, toward the
+; hand positive
+WHL     MACRO   notches
+        mov     bx,0400h
+        mov     cx,notches
+        mov     ax,0F00Bh
+        int     21h
+        ENDM
+
+; one value on the current line: what came back, and what should have.
+; By way of the stack, so that either may be in AX or BX: loaded one
+; after the other, "EXPECT [r1],ax" compared AX with itself.
 EXPECT     MACRO   got, want
-        mov     ax,got
-        mov     bx,want
+        push    want
+        push    got
+        pop     ax
+        pop     bx
         call    chk
         ENDM
 
@@ -52,6 +65,13 @@ SAY     MACRO   txt
         call    step
         call    puts
         ENDM
+
+; the probe log, 21h/F1h AL=15h: PMDOS.INC's names for what is read here
+PLOG_LEN  EQU   128
+PLM_HW    EQU   11                      ; the mouse found at boot: MS_*
+PLM_WHEEL EQU   13                      ; its ID once asked for its wheel
+MS_PS2    EQU   1
+WHEEL_ID  EQU   03h                     ; "I send my wheel"
 
 CELL    EQU     (10 * 80 + 20) * 2      ; row 10, column 20
 CELLX   EQU     20 * 8                  ; ...as the driver counts it
@@ -97,11 +117,30 @@ vec_bad:
         call    bad
 vec_done:
 
+        ; How many buttons a reset should say.  Pressed down, a wheel is
+        ; the middle button, so a mouse with a wheel has three; a PS/2
+        ; mouse without one is taken to have two.  Which this machine
+        ; has is what the mouse answered at boot, and the probe log has
+        ; it.  Not 11h: that says "a wheel" as soon as a test has turned
+        ; one, and a wheel that a test turned is not a button.
+        push    ds
+        pop     es
+        mov     di,OFFSET plogbuf
+        mov     ax,0F115h
+        int     21h
+        jc      btn_known
+        cmp     byte ptr [plogbuf+PLM_HW],MS_PS2
+        jne     btn_known
+        cmp     byte ptr [plogbuf+PLM_WHEEL],WHEEL_ID
+        jne     btn_known
+        mov     word ptr [nbtn],3
+btn_known:
+
         SAY     t_reset
         MS      0
         mov     si,bx
         EXPECT     ax,0FFFFh
-        EXPECT     si,2
+        EXPECT     si,[nbtn]
         call    verdict
 
         ; 24h: the version, and the mouse's type and IRQ - a PS/2 mouse is
@@ -131,7 +170,7 @@ ver_done:
         MS      21h
         mov     si,bx
         EXPECT     ax,0FFFFh
-        EXPECT     si,2
+        EXPECT     si,[nbtn]
         call    verdict
 
         SAY     t_hot
@@ -572,6 +611,24 @@ st_done:
         EXPECT     [h_ax],16
         call    verdict
 
+        ; the middle button, which on most mice is the wheel pressed down
+        SAY     t_evmid
+        INJ     4, 0, 0
+        EXPECT     [h_ax],20h              ; middle down
+        EXPECT     [h_bx],4
+        MS      3
+        EXPECT     bx,4
+        INJ     5, 0, 0
+        EXPECT     [h_ax],2                ; and the left one with it
+        EXPECT     [h_bx],5
+        INJ     1, 0, 0
+        EXPECT     [h_ax],40h              ; middle up
+        EXPECT     [h_bx],1
+        INJ     0, 0, 0
+        MS      3
+        EXPECT     bx,0
+        call    verdict
+
         SAY     t_evmask
         mov     cx,2                    ; left presses only
         mov     dx,OFFSET handler
@@ -642,6 +699,9 @@ st_done:
 
         SAY     t_off
         MS      0
+        mov     dx,7FFFh                ; doubling off: the reset put the
+        MS      13h                     ; threshold back, and 16 mickeys in
+                                        ; one clock tick are over it
         MS      1Fh
         mov     [r1],ax
         mov     al,es:[bx]
@@ -921,6 +981,104 @@ kbc_skip:
         EXPECT     ax,0FFh
         call    verdict
 
+;=====================================================================
+; The wheel.  Only a program that has asked 11h is told about it, and
+; what comes before the 11h here checks that a program that has not
+; asked reads what it always read.  The first WHL is also what gives
+; the machine a wheel where there is none.
+;=====================================================================
+        SAY     t_wnot
+        MS      0
+        mov     cx,320
+        mov     dx,96
+        MS      4
+        WHL     3
+        MS      3
+        EXPECT     bx,0
+        mov     bx,0FFFFh
+        MS      5
+        EXPECT     bx,0                    ; still the button that is not there
+        call    verdict
+
+        SAY     t_w11
+        MS      11h
+        mov     si,cx
+        EXPECT     ax,574Dh
+        EXPECT     si,1
+        MS      3
+        EXPECT     bx,0                    ; and nothing from before it asked
+        call    verdict
+
+        SAY     t_w03
+        WHL     3
+        MS      3
+        EXPECT     bx,0300h
+        MS      3
+        EXPECT     bx,0
+        WHL     -2
+        WHL     -2
+        MS      3
+        EXPECT     bx,0FC00h
+        WHL     100
+        WHL     100
+        MS      3
+        EXPECT     bx,7F00h                ; as much as a byte holds
+        MS      3
+        EXPECT     bx,0
+        call    verdict
+
+        SAY     t_w05
+        WHL     2
+        WHL     1
+        xor     bx,bx                   ; a button: the notches ride in AH
+        MS      5                       ; and are left to be asked for
+        EXPECT     ax,0300h
+        mov     bx,0FFFFh               ; the wheel itself
+        MS      5
+        mov     si,ax
+        EXPECT     bx,3
+        EXPECT     si,0300h
+        EXPECT     cx,320
+        EXPECT     dx,96
+        WHL     -1
+        mov     bx,0FFFFh
+        MS      6
+        mov     si,ax
+        EXPECT     bx,0FFFFh
+        EXPECT     si,0FF00h
+        mov     bx,0FFFFh
+        MS      6
+        EXPECT     bx,0
+        call    verdict
+
+        SAY     t_wev
+        push    ds
+        pop     es
+        mov     cx,80h
+        mov     dx,OFFSET handler
+        MS      0Ch
+        mov     word ptr [h_count],0
+        INJ     0, 16, 0                ; not what it asked for
+        EXPECT     [h_count],0
+        WHL     2
+        EXPECT     [h_count],1
+        EXPECT     [h_ax],80h
+        EXPECT     [h_bx],0200h
+        WHL     -1
+        EXPECT     [h_count],2
+        EXPECT     [h_bx],0FF00h
+        call    verdict
+
+        SAY     t_wreset
+        WHL     5
+        MS      0
+        MS      3
+        EXPECT     bx,0
+        WHL     1
+        MS      3
+        EXPECT     bx,0100h
+        call    verdict
+
         MS      0
         movzx   ax,byte ptr [fails]
         push    ax
@@ -934,6 +1092,8 @@ kbc_skip:
 ;=====================================================================
 run_leave:
         MS      0
+        WHL     0                       ; a wheel, turned or not
+        MS      11h                     ; ...and a program that knows it
         push    ds
         pop     es
         mov     cx,7Fh
@@ -963,6 +1123,12 @@ run_check:
         EXPECT     cx,0                    ; no handler left to swap out
         EXPECT     dx,0
         EXPECT     [r1],0
+        WHL     3                       ; nobody is left who knows the
+        MS      3                       ; wheel: this one is not told...
+        EXPECT     bx,0
+        MS      11h
+        MS      3
+        EXPECT     bx,0                    ; ...and nothing was counted
         call    verdict
         movzx   ax,byte ptr [fails]
         mov     ah,4Ch
@@ -1146,7 +1312,7 @@ msg_got     db  ' got $'
 msg_want    db  ' want $'
 
 t_vec       db  '  INT 33h points at a driver$'
-t_reset     db  '  00h reset: AX FFFFh, two buttons$'
+t_reset     db  '  00h reset: AX FFFFh, and the buttons$'
 t_ver       db  '  24h version 8.20, and the type$'
 t_soft      db  '  21h software reset$'
 t_hot       db  '  2Ah hidden, hot spot 0,0, the type again$'
@@ -1174,6 +1340,7 @@ t_page      db  '  1Dh/1Eh page$'
 t_state     db  '  15h/16h/17h save and restore$'
 t_evmove    db  '  0Ch handler on movement, with the registers$'
 t_evbtn     db  '  0Ch handler on the buttons$'
+t_evmid     db  '  the middle button: 03h bit 2, conditions 20h and 40h$'
 t_evmask    db  '  0Ch mask chooses the events$'
 t_swap      db  '  14h swaps the handler out$'
 t_alt       db  '  18h/19h Ctrl handler$'
@@ -1184,6 +1351,12 @@ t_info      db  '  32h, 25h, 6Dh, 4Dh$'
 t_g13       db  '  mode 13h cursor$'
 t_g12       db  '  mode 12h cursor, VGA registers kept$'
 t_g4        db  '  mode 4 cursor$'
+t_wnot      db  '  the wheel: nothing for a program that has not asked$'
+t_w11       db  '  11h: 574Dh, and a wheel$'
+t_w03       db  '  03h notches in BH, emptied by the asking$'
+t_w05       db  '  05h/06h notches in AH, and FFFFh for the wheel$'
+t_wev       db  '  0Ch condition 80h, the notches in BH$'
+t_wreset    db  '  00h empties the count and keeps the asking$'
 t_gone      db  '  MSTEST H left nothing behind$'
 
 ; a 16x16 cursor that is all cursor: white wherever it is
@@ -1192,6 +1365,7 @@ blockcur    dw  16 dup(0)
 
 fails       db  0
 mtype       db  4                       ; 24h's type: 4 PS/2, 2 serial
+nbtn        dw  2                       ; the buttons a reset should say
 stepn       db  0
 miss        db  0
 chkn        db  0
@@ -1216,6 +1390,7 @@ h_si        dw  0
 h_di        dw  0
 h_ds        dw  0
 statebuf    db  STATEMAX dup(0)
+plogbuf     db  PLOG_LEN dup(0)
 
 _MT     ENDS
         END

@@ -47,7 +47,7 @@ int scr_mode;
 static void dump_lead( char *line, unsigned int size );
 
 static const SCRSTYLE shell_style = {
-    SCR_CTRL_LETTERS | SCR_PLAIN_MOVES | SCR_SHOT_STEM,
+    SCR_CTRL_LETTERS | SCR_PLAIN_MOVES | SCR_SHOT_STEM | SCR_WHEEL,
     dump_lead, NULL,
     CF_UNDER,
     0,                          /* an icon's cells are blanks already */

@@ -469,6 +469,21 @@ static int hb_mouse( HBOX *box, int *armed )
     int bar = box->left + HB_COLS - 3, on_ok, row = mouse.row - (box->top + 2), thumb, last;
 
     on_ok = mouse.row == bottom - 1 && mouse.col >= ok && mouse.col < ok + 8;
+    if ( mouse.kind == ME_WHEEL ) {
+        /* the wheel: the text, WHEEL_LINES lines a notch */
+        if ( box->count > box->inner ) {
+            last = hb_last_first( box );
+            box->first += mouse.wheel * WHEEL_LINES;
+            if ( box->first > last ) {
+                box->first = last;
+            }
+            if ( box->first < 0 ) {
+                box->first = 0;
+            }
+            hb_cursor_in( box );
+        }
+        return 0;
+    }
     if ( mouse.kind == ME_UP ) {
         if ( *armed && on_ok ) {
             return 1;
@@ -794,8 +809,21 @@ static void menu_command( int key )
 
 static void app_mouse( void )
 {
-    int part;
+    int part, steps, key;
 
+    if ( mouse.kind == ME_WHEEL ) {
+        /* the wheel: the text scrolls as Ctrl+Up and Ctrl+Down scroll
+           it, WHEEL_LINES lines a notch */
+        steps = mouse.wheel * WHEEL_LINES;
+        key = steps < 0 ? K_CUP : K_CDOWN;
+        if ( steps < 0 ) {
+            steps = -steps;
+        }
+        while ( steps-- > 0 ) {
+            view_key( key );
+        }
+        return;
+    }
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;                             /* nothing was pressed here */
     }

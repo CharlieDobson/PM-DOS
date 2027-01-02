@@ -168,7 +168,11 @@ static HBLK    *head;
 
 /* Grab the pool from the kernel arena.  Called at nd_init, before WfW
    loads, so the (large) block is there; tries a few sizes down.  Returns
-   the bytes grabbed, or 0 if even the smallest would not fit. */
+   the bytes grabbed, or 0 if even the smallest would not fit.
+   The sizes under "want" are TCPIP.C's: 320K holds one connection and
+   each 200K more another (TLS_FIRST, TLS_EACH), so a machine short of
+   memory gives up one connection at a time; under 320K are the sizes
+   this always tried. */
 unsigned int tlsrt_init( unsigned int want )
 {
     static const unsigned int fallbacks[] = { 0x40000UL, 0x30000UL, 0x20000UL, 0 };
@@ -179,8 +183,12 @@ unsigned int tlsrt_init( unsigned int want )
     for ( ;; ) {
         pool = (uint8_t *)nds_alloc( bytes );
         if ( pool ) break;
-        bytes = fallbacks[i++];
-        if ( bytes == 0 ) return 0;
+        if ( bytes >= 0x50000UL + 0x32000UL ) {
+            bytes -= 0x32000UL;             /* a connection less */
+        } else {
+            bytes = fallbacks[i++];
+            if ( bytes == 0 ) return 0;
+        }
     }
     head = (HBLK *)pool;
     head->size = bytes - HDR;

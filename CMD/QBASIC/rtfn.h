@@ -218,7 +218,7 @@ RT( SADD )          /* A -> L */
 RT( VARPTRS )       /* A L -> $ */
 RT( BLOAD )         /* $ L L -> : name, given?, offset */
 RT( BSAVE )         /* $ L L -> */
-RT( CALLABS )       /* L -> : the arguments are not supported */
+RT( CALLABS )       /* (A L)... L L -> : each argument's address and size, the offset, the count + 1 */
 RT( FRE )           /* L -> L */
 RT( FRESTR )        /* $ -> L */
 RT( SLEEP )         /* L L -> : given?, seconds */

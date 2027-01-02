@@ -499,6 +499,100 @@ void sys_mouse_extent( int *xmax, int *ymax ) { *xmax = 639; *ymax = 199; }
 void sys_mouse_move( int x, int y ) { (void)x; (void)y; }
 void sys_mouse_inject( int buttons ) { (void)buttons; }
 
+/* INT 33h for a BASIC program's machine code: a pretended driver whose
+   mouse has two buttons and is never touched, so that a test sees its
+   calls arrive and its answers come back - the position it set, the
+   ranges, the show and hide count, the cursor masks in the saved state */
+static struct {
+    int16_t x, y, xmin, xmax, ymin, ymax, shown, hot_x, hot_y;
+    uint8_t masks[64];
+} pm = { 320, 100, 0, 639, 0, 199, -1 };
+
+static int16_t pm_clamp( int16_t val, int16_t low, int16_t high )
+{
+    return val < low ? low : val > high ? high : val;
+}
+
+void sys_mouse_call( MREGS *regs, void *block )
+{
+    switch ( regs->ax ) {
+    case 0x00:
+    case 0x21:
+        memset( &pm, 0, sizeof( pm ) );
+        pm.xmax = 639;
+        pm.ymax = 199;
+        pm.x = 320;
+        pm.y = 100;
+        pm.shown = -1;
+        regs->ax = 0xFFFF;
+        regs->bx = 2;
+        break;
+    case 0x01:
+        if ( pm.shown < 0 ) {
+            pm.shown++;
+        }
+        break;
+    case 0x02:
+        pm.shown--;
+        break;
+    case 0x03:
+        regs->bx = 0;
+        regs->cx = (uint16_t)pm.x;
+        regs->dx = (uint16_t)pm.y;
+        break;
+    case 0x04:
+        pm.x = pm_clamp( (int16_t)regs->cx, pm.xmin, pm.xmax );
+        pm.y = pm_clamp( (int16_t)regs->dx, pm.ymin, pm.ymax );
+        break;
+    case 0x05:
+    case 0x06:
+        regs->ax = 0;
+        regs->bx = 0;
+        regs->cx = (uint16_t)pm.x;
+        regs->dx = (uint16_t)pm.y;
+        break;
+    case 0x07:
+        pm.xmin = (int16_t)regs->cx;
+        pm.xmax = (int16_t)regs->dx;
+        pm.x = pm_clamp( pm.x, pm.xmin, pm.xmax );
+        break;
+    case 0x08:
+        pm.ymin = (int16_t)regs->cx;
+        pm.ymax = (int16_t)regs->dx;
+        pm.y = pm_clamp( pm.y, pm.ymin, pm.ymax );
+        break;
+    case 0x09:
+        if ( block != NULL ) {
+            pm.hot_x = (int16_t)regs->bx;
+            pm.hot_y = (int16_t)regs->cx;
+            memcpy( pm.masks, block, sizeof( pm.masks ) );
+        }
+        break;
+    case 0x15:
+        regs->bx = (uint16_t)sizeof( pm );
+        break;
+    case 0x16:
+        if ( block != NULL ) {
+            memcpy( block, &pm, sizeof( pm ) );
+        }
+        break;
+    case 0x17:
+        if ( block != NULL ) {
+            memcpy( &pm, block, sizeof( pm ) );
+        }
+        break;
+    case 0x19:
+        regs->cx = 0;
+        break;
+    case 0x2A:
+        regs->ax = (uint16_t)pm.shown;
+        regs->bx = (uint16_t)pm.hot_x;
+        regs->cx = (uint16_t)pm.hot_y;
+        regs->dx = 4;
+        break;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* files                                                               */
 /* ------------------------------------------------------------------ */

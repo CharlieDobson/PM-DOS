@@ -10,51 +10,52 @@ menu, or press F1.  To leave, press ALT, F, X.
 
 <\aAbout PM-DOS\vAbout PM-DOS\v>
 
-<\aAhci\vAHCI\v>                     <\aFc\vFC\v>                       <\aPmd\vPMD\v>
-<\aANSI.SYS\vANSI.SYS\v>                 <\aFcbs\vFCBS\v>                     <\aPmwrite\vPMWRITE\v>
-<\aAttrib\vATTRIB\v>                   <\aFdisk\vFDISK\v>                    <\aPrompt\vPROMPT\v>
-<\aAutocheck\vAUTOCHECK\v>                <\aFiles\vFILES\v>                    <\aQbasic\vQBASIC\v>
-<\aBatch\vBatch Commands\v>                    <\aFind\vFIND\v>                     <\aRAMDISK.SYS\vRAMDISK.SYS\v>
-<\aBreak\vBREAK\v>                    <\aFor\vFOR\v>                      <\aRd\vRD\v>
-<\aBuffers\vBUFFERS\v>                  <\aFormat\vFORMAT\v>                   <\aRem\vREM\v>
-<\aCache\vCACHE\v>                    <\aFsconv\vFSCONV\v>                   <\aRen\vREN\v>
-<\aCall\vCALL\v>                     <\aFtp\vFTP\v>                      <\aSBLASTER.SYS\vSBLASTER.SYS\v>
-<\aCd\vCD\v>                       <\aGoto\vGOTO\v>                     <\aScandisk\vSCANDISK\v>
-<\aCdex\vCDEX\v>                     <\aHelp\vHELP\v>                     <\aScsi\vSCSI\v>
-<\aCdrom\vCDROM\v>                    <\aIde32\vIDE32\v>                    <\aSet\vSET\v>
-<\aChcp\vCHCP\v>                     <\aIdecable\vIDECABLE\v>                 <\aSetup\vSETUP\v>
-<\aChkdsk\vCHKDSK\v>                   <\aIdedma\vIDEDMA\v>                   <\aSetver\vSETVER\v>
-<\aChoice\vCHOICE\v>                   <\aIf\vIF\v>                       <\aSETVER.EXE\vSETVER.EXE\v>
-<\aCls\vCLS\v>                      <\aInclude\vINCLUDE\v>                  <\aShare\vSHARE\v>
-<\aCmd\vCMD\v>                      <\aInstall\vINSTALL\v>                  <\aShell\vSHELL\v>
-<\aCommand\vCOMMAND\v>                  <\aInstallhigh\vINSTALLHIGH\v>              <\aShift\vSHIFT\v>
-<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aInternational\vInternational Commands\v>            <\aShutdown\vSHUTDOWN\v>
-<\aCopy\vCOPY\v>                     <\aIpconfig\vIPCONFIG\v>                 <\aSMBFS.SYS\vSMBFS.SYS\v>
-<\aCountry\vCOUNTRY\v>                  <\aIsapnp\vISAPNP\v>                   <\aSmbsrv\vSMBSRV\v>
-<\aCtty\vCTTY\v>                     <\aKeyb\vKEYB\v>                     <\aSntp\vSNTP\v>
-<\aDate\vDATE\v>                     <\aKeyrate\vKEYRATE\v>                  <\aSort\vSORT\v>
-<\aDebug\vDEBUG\v>                    <\aLabel\vLABEL\v>                    <\aStacks\vSTACKS\v>
-<\aDefrag\vDEFRAG\v>                   <\aLastdrive\vLASTDRIVE\v>                <\aStarting\vStarting PM-DOS\v>
-<\aDel\vDEL\v>                      <\aLfn\vLFN\v>                      <\aSubmenu\vSUBMENU\v>
-<\aDeltree\vDELTREE\v>                  <\aLoadhigh\vLOADHIGH\v>                 <\aSwitches\vSWITCHES\v>
-<\aDevice\vDEVICE\v>                   <\aMd\vMD\v>                       <\aSys\vSYS\v>
-<\aDevicehigh\vDEVICEHIGH\v>               <\aMem\vMEM\v>                      <\aTCPIP.SYS\vTCPIP.SYS\v>
-<\aDir\vDIR\v>                      <\aMenucolor\vMENUCOLOR\v>                <\aTelnet\vTELNET\v>
-<\aDiskcomp\vDISKCOMP\v>                 <\aMenudefault\vMENUDEFAULT\v>              <\aTime\vTIME\v>
-<\aDiskcopy\vDISKCOPY\v>                 <\aMenuitem\vMENUITEM\v>                 <\aTree\vTREE\v>
-<\aDISPLAY.SYS\vDISPLAY.SYS\v>              <\aMode\vMODE\v>                     <\aTreeView\vTREEVIEW\v>
-<\aDos\vDOS\v>                      <\aMore\vMORE\v>                     <\aType\vTYPE\v>
-<\aDoskey\vDOSKEY\v>                   <\aMount\vMOUNT\v>                    <\aUndelete\vUNDELETE\v>
-<\aDosshell\vDOSSHELL\v>                 <\aMove\vMOVE\v>                     <\aUsb\vUSB\v>
-<\aDpmi\vDPMI\v>                     <\aMplay\vMPLAY\v>                    <\aVer\vVER\v>
-<\aDrivparm\vDRIVPARM\v>                 <\aMulti-config\vMultiple Configurations\v>             <\aVerify\vVERIFY\v>
-<\aEcho\vECHO\v>                     <\aNet\vNET\v>                      <\aVme\vVME\v>
-<\aEdit\vEDIT\v>                     <\aNETBEUI.SYS\vNETBEUI.SYS\v>              <\aVol\vVOL\v>
-<\aEL3C515.SYS\vEL3C515.SYS\v>              <\aNulltrap\vNULLTRAP\v>                 <\aWget\vWGET\v>
-<\aEms\vEMS\v>                      <\aNumlock\vNUMLOCK\v>                  <\aWincache\vWINCACHE\v>
-<\aES1371.SYS\vES1371.SYS\v>               <\aPath\vPATH\v>                     <\aX87EMU.SYS\vX87EMU.SYS\v>
-<\aExit\vEXIT\v>                     <\aPause\vPAUSE\v>                    <\aXarc\vXARC\v>
-<\aEXP16.SYS\vEXP16.SYS\v>                <\aPing\vPING\v>                     <\aXcopy\vXCOPY\v>
+<\aAhci\vAHCI\v>                     <\aFc\vFC\v>                       <\aPmwrite\vPMWRITE\v>
+<\aANSI.SYS\vANSI.SYS\v>                 <\aFcbs\vFCBS\v>                     <\aPrompt\vPROMPT\v>
+<\aAttrib\vATTRIB\v>                   <\aFdisk\vFDISK\v>                    <\aQbasic\vQBASIC\v>
+<\aAutocheck\vAUTOCHECK\v>                <\aFiles\vFILES\v>                    <\aRAMDISK.SYS\vRAMDISK.SYS\v>
+<\aBatch\vBatch Commands\v>                    <\aFind\vFIND\v>                     <\aRd\vRD\v>
+<\aBreak\vBREAK\v>                    <\aFor\vFOR\v>                      <\aRem\vREM\v>
+<\aBuffers\vBUFFERS\v>                  <\aFormat\vFORMAT\v>                   <\aRen\vREN\v>
+<\aCache\vCACHE\v>                    <\aFsconv\vFSCONV\v>                   <\aSBLASTER.SYS\vSBLASTER.SYS\v>
+<\aCall\vCALL\v>                     <\aFtp\vFTP\v>                      <\aScandisk\vSCANDISK\v>
+<\aCd\vCD\v>                       <\aGoto\vGOTO\v>                     <\aScsi\vSCSI\v>
+<\aCdex\vCDEX\v>                     <\aHelp\vHELP\v>                     <\aSet\vSET\v>
+<\aCdrom\vCDROM\v>                    <\aIde32\vIDE32\v>                    <\aSetup\vSETUP\v>
+<\aCerulean\vCERULEAN\v>                 <\aIdecable\vIDECABLE\v>                 <\aSetver\vSETVER\v>
+<\aChcp\vCHCP\v>                     <\aIdedma\vIDEDMA\v>                   <\aSETVER.EXE\vSETVER.EXE\v>
+<\aChkdsk\vCHKDSK\v>                   <\aIf\vIF\v>                       <\aShare\vSHARE\v>
+<\aChoice\vCHOICE\v>                   <\aInclude\vINCLUDE\v>                  <\aShell\vSHELL\v>
+<\aCls\vCLS\v>                      <\aInstall\vINSTALL\v>                  <\aShift\vSHIFT\v>
+<\aCmd\vCMD\v>                      <\aInstallhigh\vINSTALLHIGH\v>              <\aShutdown\vSHUTDOWN\v>
+<\aCommand\vCOMMAND\v>                  <\aInternational\vInternational Commands\v>            <\aSMBFS.SYS\vSMBFS.SYS\v>
+<\aCONFIG\vCONFIG.SYS Commands\v>                   <\aIpconfig\vIPCONFIG\v>                 <\aSmbsrv\vSMBSRV\v>
+<\aCopy\vCOPY\v>                     <\aIsapnp\vISAPNP\v>                   <\aSntp\vSNTP\v>
+<\aCountry\vCOUNTRY\v>                  <\aKeyb\vKEYB\v>                     <\aSort\vSORT\v>
+<\aCtty\vCTTY\v>                     <\aKeyrate\vKEYRATE\v>                  <\aStacks\vSTACKS\v>
+<\aDate\vDATE\v>                     <\aLabel\vLABEL\v>                    <\aStarting\vStarting PM-DOS\v>
+<\aDebug\vDEBUG\v>                    <\aLastdrive\vLASTDRIVE\v>                <\aSubmenu\vSUBMENU\v>
+<\aDefrag\vDEFRAG\v>                   <\aLfn\vLFN\v>                      <\aSwitches\vSWITCHES\v>
+<\aDel\vDEL\v>                      <\aLoadhigh\vLOADHIGH\v>                 <\aSys\vSYS\v>
+<\aDeltree\vDELTREE\v>                  <\aMd\vMD\v>                       <\aTCPIP.SYS\vTCPIP.SYS\v>
+<\aDevice\vDEVICE\v>                   <\aMem\vMEM\v>                      <\aTelnet\vTELNET\v>
+<\aDevicehigh\vDEVICEHIGH\v>               <\aMenucolor\vMENUCOLOR\v>                <\aTime\vTIME\v>
+<\aDir\vDIR\v>                      <\aMenudefault\vMENUDEFAULT\v>              <\aTree\vTREE\v>
+<\aDiskcomp\vDISKCOMP\v>                 <\aMenuitem\vMENUITEM\v>                 <\aTreeView\vTREEVIEW\v>
+<\aDiskcopy\vDISKCOPY\v>                 <\aMode\vMODE\v>                     <\aType\vTYPE\v>
+<\aDISPLAY.SYS\vDISPLAY.SYS\v>              <\aMore\vMORE\v>                     <\aUndelete\vUNDELETE\v>
+<\aDos\vDOS\v>                      <\aMount\vMOUNT\v>                    <\aUsb\vUSB\v>
+<\aDoskey\vDOSKEY\v>                   <\aMove\vMOVE\v>                     <\aVer\vVER\v>
+<\aDosshell\vDOSSHELL\v>                 <\aMplay\vMPLAY\v>                    <\aVerify\vVERIFY\v>
+<\aDpmi\vDPMI\v>                     <\aMulti-config\vMultiple Configurations\v>             <\aVme\vVME\v>
+<\aDrivparm\vDRIVPARM\v>                 <\aNet\vNET\v>                      <\aVol\vVOL\v>
+<\aEcho\vECHO\v>                     <\aNETBEUI.SYS\vNETBEUI.SYS\v>              <\aWget\vWGET\v>
+<\aEdit\vEDIT\v>                     <\aNulltrap\vNULLTRAP\v>                 <\aWincache\vWINCACHE\v>
+<\aEL3C515.SYS\vEL3C515.SYS\v>              <\aNumlock\vNUMLOCK\v>                  <\aX87EMU.SYS\vX87EMU.SYS\v>
+<\aEms\vEMS\v>                      <\aPath\vPATH\v>                     <\aXarc\vXARC\v>
+<\aES1371.SYS\vES1371.SYS\v>               <\aPause\vPAUSE\v>                    <\aXcopy\vXCOPY\v>
+<\aExit\vEXIT\v>                     <\aPing\vPING\v>
+<\aEXP16.SYS\vEXP16.SYS\v>                <\aPmd\vPMD\v>
 
 Every command and every CONFIG.SYS statement PM-DOS has is listed.  A
 command's topic says what it does, how it is written, and what each
@@ -3500,6 +3501,131 @@ letter from boot.  There is nothing to load.
                               CDEX컴Examples
  
     cdex
+ 
+                                     
+.context CERULEAN
+.context Cerulean
+.topic CERULEAN
+.freeze 3
+\i\aNotes\vCERULEAN--Notes\v  \aExamples\vCERULEAN--Examples\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                                   CERULEAN
+ 
+Starts Cerulean, a web browser.
+
+\bSyntax\p
+
+    CERULEAN [address] [/G:width]
+
+\bParameters\p
+
+address
+    The page to open, such as www.vogons.org or
+    https://example.com/index.html.  An address with no http:// or
+    https:// in front is taken as http://.  The name of a file on a
+    disk opens that file.  Defaults to the home page if none
+    specified.
+
+\bSwitches\p
+
+/G:width
+    Starts on a screen 640, 800, 1024 or 1280 pixels wide.  Defaults
+    to the screen Cerulean was last used on.
+
+\bRelated Commands\p
+
+Cerulean needs <\aTCPIP.SYS\vTCPIP.SYS\v> to reach a network.  To save a file from
+a web server without showing the file, see <\aWGET\vWGET\v>.
+ 
+                                     
+.context CERULEAN--Notes
+.topic CERULEAN--Notes
+.freeze 3
+\i\aExamples\vCERULEAN--Examples\v  \aSyntax\vCERULEAN\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                             CERULEAN컴Notes
+ 
+\bTabs\p
+
+Each tab holds one page and its own history.  Ctrl+T opens a new tab
+and Ctrl+W closes the current tab.  Ctrl+Tab moves to the next tab.
+Shift+click on a link, or a click with the middle mouse button, opens
+the link in a new tab.  A click with the middle mouse button on a tab
+closes that tab.
+
+\bKeys\p
+
+    Alt+D or F6         Moves to the address line.
+    Alt+Left            Goes back a page.
+    Alt+Right           Goes forward a page.
+    Alt+Home            Goes to the home page.
+    F5                  Fetches the page again.
+    Esc                 Stops a page that is loading.
+    F11                 Gives the whole screen to the page.
+    Ctrl+O              Opens an address or a file.
+    Ctrl+S              Saves the page to a file.
+    Ctrl+D              Adds the page to the favorites.
+    Tab                 Moves to the next field of a form.
+    Alt+F4              Exits Cerulean.
+
+\bScreen\p
+
+Cerulean needs a graphics screen of at least 640 by 480.  To change the
+screen while Cerulean is running, choose Screen from the View menu.
+
+\bSecure pages\p
+
+For an https:// address, TCPIP.SYS checks the site's certificate
+against the root certificates in CACERT.BND, using TLS 1.3 or TLS 1.2.
+If the check fails, the page is not shown and the reason is given.
+The status bar says Secure for a page that was checked.  If TCPIP.SYS
+found no CACERT.BND, the status bar says Not checked.
+
+TCPIP.SYS holds up to four secure connections at a time.  Cerulean
+opens a second, third and fourth connection to a site when the parts
+of a page are slow to arrive.
+
+\bCache\p
+
+Pages and pictures are kept in the NETCACHE directory under the
+directory the TEMP environment variable names, and are used again on
+the next visit.  Files deleted from the cache are not kept for
+UNDELETE.  To change the size of the cache or empty the cache, choose
+Options from the View menu.
+
+\bFiles\p
+
+Cerulean keeps the settings in CERULEAN.INI, the favorites in
+CERULEAN.FAV and the cookies in CERULEAN.CKY, in the directory
+CERULEAN.EXE is in.
+
+\bLimits\p
+
+Cerulean does not run scripts, so a page that is built by a script
+shows little or nothing.  Animated pictures show their first frame.
+ 
+                                     
+.context CERULEAN--Examples
+.topic CERULEAN--Examples
+.freeze 3
+\i\aSyntax\vCERULEAN\v  \aNotes\vCERULEAN--Notes\v\p
+\b\i컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴컴\p
+ 
+                            CERULEAN컴Examples
+ 
+To open a site:
+
+    cerulean www.vogons.org
+
+To open a secure page on a screen 1024 pixels wide:
+
+    cerulean https://www.vogons.org/ /g:1024
+
+To open a page saved on a disk:
+
+    cerulean c:\\pages\\index.htm
  
                                      
 .context CHKDSK
@@ -7403,8 +7529,15 @@ the PATH.  Setup puts both files in the PM-DOS directory.
 
 Programs written for QBasic 1.1 run unchanged.  PM-DOS has no real
 mode, so PEEK, POKE and DEF SEG only reach the program's own
-variables, the screen and the BIOS data area, and CALL ABSOLUTE gives
-"Advanced feature unavailable".  Arrays can be larger than 64K.
+variables, the screen and the BIOS data area.  CALL ABSOLUTE runs 8086
+machine code, and the code can call the mouse driver (interrupt 33h)
+but no other interrupt.  Arrays can be larger than 64K.
+
+\bSample program\p
+
+CHECKERS.BAS is a game of checkers against the computer, played with
+the keyboard or the mouse.  Setup puts CHECKERS.BAS in the PM-DOS
+directory.
 
 \bMaking an .EXE file\p
 
@@ -7435,6 +7568,10 @@ To start QBasic:
 To run a program and return to DOS when it executes SYSTEM:
 
     qbasic /run games\\nibbles
+
+To play checkers:
+
+    qbasic /run c:\\dos\\checkers
  
                                      
 .context RAMDISK.SYS
@@ -8739,6 +8876,10 @@ so when it loads.  The dates are checked against this computer's clock.
 
 Connections use TLS 1.3 when the server offers it, and TLS 1.2
 otherwise.  Servers with RSA and with ECDSA certificates both work.
+
+TCPIP.SYS keeps memory for four HTTPS connections at a time, about
+920K.  If that much memory is not free when TCPIP.SYS loads, TCPIP.SYS
+keeps memory for fewer connections.
 
 \bMistakes on the line\p
 

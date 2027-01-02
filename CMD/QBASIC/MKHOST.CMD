@@ -14,7 +14,7 @@ setlocal
 pushd "%~dp0"
 if not exist HOSTOBJ mkdir HOSTOBJ
 if exist HOSTOBJ\*.obj del /q HOSTOBJ\*.obj
-set SRCS=mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog pack
+set SRCS=mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach cpu86 mouse doc prog pack
 wasm -q -fo=HOSTOBJ\jmp.obj jmp.asm || goto :fail
 wasm -q -fpi87 -fo=HOSTOBJ\fpu.obj fpu.asm || goto :fail
 for %%F in (rtmem rtstr rtdec) do wcc386 -q -bt=nt -mf -3r -s -ox -w4 -we -zp4 -fo=HOSTOBJ\%%F.obj ..\LIB\%%F.c || goto :fail

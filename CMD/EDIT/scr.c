@@ -13,7 +13,7 @@
 
 PALETTE pal;
 
-static const SCRSTYLE edit_style = { 0, NULL, scr_dump_memory };
+static const SCRSTYLE edit_style = { SCR_WHEEL, NULL, scr_dump_memory };
 
 static uint16_t *dos_screen;    /* what EDIT started on */
 static int       dos_rows, dos_cols, dos_row, dos_col;

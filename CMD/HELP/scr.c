@@ -15,7 +15,7 @@ PALETTE pal;
 static void dump_tail( char *line, unsigned int size );
 
 /* Alt going down by itself lights a dialog's letters (UI_HOT_ALT) */
-static const SCRSTYLE help_style = { SCR_ALT_TICK, NULL, dump_tail };
+static const SCRSTYLE help_style = { SCR_ALT_TICK | SCR_WHEEL, NULL, dump_tail };
 
 static uint16_t *dos_screen;    /* what HELP started on */
 static int       dos_rows, dos_cols, dos_row, dos_col;

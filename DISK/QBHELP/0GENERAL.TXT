@@ -398,7 +398,9 @@ QBasic 1.1 runs, with these differences:
     {o} There is no real mode.  DEF SEG, PEEK and POKE reach the
       program's own variables, the output screen (B800 and A000), the
       BIOS data area (0040) and the ROMs; other addresses read 0.
-    {o} CALL ABSOLUTE gives "Advanced feature unavailable".
+    {o} CALL ABSOLUTE runs 8086 machine code by carrying the code out
+      itself.  The code can call the mouse driver (interrupt 33h) and
+      no other interrupt: see [[CALL ABSOLUTE|ABSOLUTE]].
     {o} SHELL starts the PM-DOS command interpreter.
     {o} A line typed in the Immediate window while the program is stopped
       runs in the stopped program; a change to the program's text means

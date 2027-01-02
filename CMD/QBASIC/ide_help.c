@@ -835,6 +835,36 @@ int help_key( int key )
     return 1;
 }
 
+/* the wheel: the text moves "lines" lines on, or back, and the cursor
+   stays on the screen by moving with the text */
+void help_scroll( int lines )
+{
+    unsigned int count = (unsigned int)topic_lines(), last;
+    int rows = text_rows();
+
+    if ( shown_topic < 0 || rows < 1 ) {
+        return;
+    }
+    last = count > (unsigned int)rows ? count - (unsigned int)rows : 0;
+    if ( lines < 0 ) {
+        h_top = h_top > (unsigned int)-lines ? h_top - (unsigned int)-lines : 0;
+    } else {
+        h_top += (unsigned int)lines;
+    }
+    if ( h_top > last ) {
+        h_top = last;
+    }
+    if ( h_line < h_top ) {
+        h_line = h_top;
+    }
+    if ( h_line >= h_top + (unsigned int)rows ) {
+        h_line = h_top + (unsigned int)rows - 1;
+    }
+    if ( count && h_line >= count ) {
+        h_line = count - 1;
+    }
+}
+
 void help_mouse( void )
 {
     HLINK link;
@@ -1010,6 +1040,17 @@ void help_box( const char *name )
         if ( key == K_MOUSE ) {
             if ( mouse.kind == ME_UP && mouse.row == top + rows - 2 && mouse.col >= 36 && mouse.col <= 43 ) {
                 break;
+            }
+            if ( mouse.kind == ME_WHEEL ) {     /* WHEEL_LINES lines a notch */
+                first += mouse.wheel * WHEEL_LINES;
+                if ( first > last_first ) {
+                    first = last_first;
+                }
+                if ( first < 0 ) {
+                    first = 0;
+                }
+                line = hb_in_window( line, first, inner );
+                continue;
             }
             /* the scroll bar's arrow above the thumb, or below it */
             if ( mouse.kind == ME_DOWN && mouse.col == 71 && count > inner ) {

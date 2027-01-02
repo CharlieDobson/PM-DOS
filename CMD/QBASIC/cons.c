@@ -172,6 +172,7 @@ void con_show( void )
 
     if ( gfx_mode() ) {
         gfx_show();
+        mou_program();
         return;
     }
     sys_screen_size( &srows, &scols );
@@ -185,6 +186,7 @@ void con_show( void )
     mark_all();
     con_flush();
     con_cursor_visible( cursor_on );
+    mou_program();
 }
 
 /* An Immediate line about to run: the editor stays on the screen until
@@ -203,6 +205,16 @@ int con_output_shown( void )
     return shown;
 }
 
+/* the output screen is wanted now, written to or not: a mouse pointer
+   is about to go on it */
+void con_need_screen( void )
+{
+    if ( hidden ) {
+        hidden = 0;
+        con_show();
+    }
+}
+
 /* QBASIC leaving: DOS gets the output screen back in text, the cursor
    showing where the program's was.  A picture cannot go back to DOS:
    the screen is cleared instead. */
@@ -211,6 +223,7 @@ void con_exit( void )
     uint16_t blank[132];
     int row, col, srows, scols;
 
+    mou_exit();
     if ( gfx_mode() ) {
         gfx_restore();
         sys_screen_size( &srows, &scols );
@@ -282,6 +295,7 @@ void con_capture_dos( void )
    the text where it was */
 void con_reset( void )
 {
+    mou_run_reset();
     if ( pages[0] == NULL ) {
         alloc_pages( text_pages( 25, 80 ), 25, 80 );
     }
@@ -1661,6 +1675,7 @@ void rtf_WIDTH( void )
     if ( new_cols == cols && new_rows == rows ) {
         return;
     }
+    mou_mode_before();
     if ( !sys_text_mode( new_cols == 40 ? 1 : 3, new_rows ) ) {
         /* the adapter cannot: back to the size there was */
         sys_text_mode( cols == 40 ? 1 : 3, rows );
@@ -1678,6 +1693,7 @@ void rtf_WIDTH( void )
     view_set = 0;
     cur_start = cur_stop = -1;          /* a new mode has QBasic's own cursor again */
     mark_all();
+    mou_mode_after();
 }
 
 void rtf_VIEWPRINT( void )

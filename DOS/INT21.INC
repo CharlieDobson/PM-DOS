@@ -14752,8 +14752,9 @@ fsz_pts:
 ;           and DX = mickeys across and down (signed); BH = 1, CL, CH
 ;           and DL = a PS/2 packet; BH = 2, CL, CH, DL, DH = BL serial
 ;           bytes.  BH = 3, a PS/2 packet through the 8042 and
-;           IRQ 12, as the mouse would send it.  For the tests, which run where nobody can move a
-;           mouse (IOS_MSINJECT)
+;           IRQ 12, as the mouse would send it.  BH = 4, CL = notches
+;           of the wheel, signed.  For the tests, which run where
+;           nobody can move a mouse (IOS_MSINJECT)
 ;
 ; Buffers are measured like every other one a native program passes.
 ;---------------------------------------------------------------------
@@ -15109,6 +15110,13 @@ fF0_text:
 ;                 device.  CF and AX = ERR_BADDRIVE for a drive past
 ;                 the last.  For FSCONV and DEFRAG, which move clusters
 ;                 from under anything that has them open (fF1_nopen)
+;       AL = 2Fh: the clipboard, which the kernel holds so that what
+;                 one program copies the next can paste.  Bits 16-23
+;                 of EAX say what (CLF_*), BX is a format (CLIP_TEXT
+;                 is 1): ask what is held, put ECX bytes at ESI -
+;                 beside the other formats, or in place of all that
+;                 is held - get up to ECX bytes into EDI, or empty it
+;                 (fF1_clip, CLIP.INC)
 ;
 ; 30h has to keep lying about being DOS 5 so that ordinary programs
 ; recognise us, which leaves nothing there to report what the kernel
@@ -15119,7 +15127,7 @@ fF0_text:
 ; sector to a FAT32 volume without reimplementing the cluster-count
 ; rule the kernel already knows.
 ;=====================================================================
-fF1_NSUB        EQU     47              ; subfunctions 00h up to this, less one
+fF1_NSUB        EQU     48              ; subfunctions 00h up to this, less one
 fnF1:
         movzx   eax,byte ptr [ebp+F_EAX]        ; AL = the subfunction
         cmp     eax,fF1_NSUB
@@ -15144,7 +15152,7 @@ fF1_table:
         dd      fF1_lowmem, fF1_biosq, fF1_keyb, fF1_kbinj      ; 20h
         dd      fF1_usb, fF1_ndrv, fF1_sock, fF1_netuse         ; 24h
         dd      fF1_mode, fF1_dbg, fF1_ahci, fF1_imem           ; 28h
-        dd      fF1_cpuni, fF1_clock, fF1_nopen                 ; 2Ch
+        dd      fF1_cpuni, fF1_clock, fF1_nopen, fF1_clip       ; 2Ch
 IF ($ - fF1_table) NE fF1_NSUB * 4
         .ERR    <fF1_table does not hold fF1_NSUB subfunctions>
 ENDIF

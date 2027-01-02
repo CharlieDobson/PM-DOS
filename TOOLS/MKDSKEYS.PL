@@ -18,7 +18,9 @@
 # {PRESS r,c} and {RELEASE r,c} are the left button, {DRAG r,c} moves
 # with it held, {MOVE r,c} moves without, {CLICK r,c} is a press and a
 # release and {DCLICK r,c} two of them.  Rows and columns count from 0;
-# the title is row 0 and the menu bar row 1.
+# the title is row 0 and the menu bar row 1.  {WHEEL n} turns the wheel
+# n notches toward the hand (negative: away) where the pointer stands:
+# FFh FBh and a signed byte.
 #
 # A TEST RUN HAS NO DOSSHELL.INI unless DSINI names one, so every script
 # starts from the same screen - 25 lines of text with /T, the tree and
@@ -71,6 +73,8 @@ sub render {
                 my $times = $what eq 'DCLICK' ? 2 : 1;
                 $bytes .= (mouse(1, $row, $col) . mouse(0, $row, $col)) x $times;
             }
+        } elsif ($script =~ s/^\{WHEEL (-?\d+)\}//) {
+            $bytes .= "\xFF\xFB" . chr($1 & 0xFF);
         } elsif ($script =~ s/^\{([A-Z0-9]+)\+(.)\}//) {
             my ($mod, $ch) = ($1, uc $2);
             if ($mod eq 'CTRL') { $bytes .= chr(ord($ch) & 0x1F) }
@@ -159,6 +163,17 @@ my %scripts = (
     # 9: ...and started again with the same file: the program list
     #    alone is what comes up.
     DS9 => '{DUMP}',
+
+    # 10: the wheel.  All Files, which lists more files than the window
+    #     has lines: two notches toward the hand with the pointer on the
+    #     list, six files down; one away, three back; five away, the top.
+    #     The bar stays on the file it was on and the keys where they
+    #     were.  A notch on the tree and one on the program list, which
+    #     are as long as the disk and the list make them.  Help, and its
+    #     text a notch down.
+    DS10 => '{ALT+V}A{MOVE 10,50}{WHEEL 2}{DUMP}{WHEEL -1}{DUMP}{WHEEL -5}{DUMP}'
+          . '{ALT+V}F{MOVE 6,5}{WHEEL 1}{MOVE 18,10}{WHEEL 1}{DUMP}'
+          . '{F1}{MOVE 10,20}{WHEEL 1}{DUMP}{ESC}',
 );
 
 for my $name (sort keys %scripts) {

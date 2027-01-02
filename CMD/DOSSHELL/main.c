@@ -1457,13 +1457,28 @@ static int held_next( int hundredths )
         if ( key == K_TICK ) {
             return 2;
         }
-        if ( key != K_MOUSE ) {
-            continue;
+        if ( key != K_MOUSE || mouse.kind == ME_WHEEL ) {
+            continue;                   /* the wheel lets go of no button */
         }
         if ( mouse.kind == ME_DRAG ) {
             return 1;
         }
         return 0;
+    }
+}
+
+/* a list's first line moved "step" lines, and kept between the list's
+   ends */
+static void scroll_by( int *first, int rows, int total, int step )
+{
+    int limit = total > rows ? total - rows : 0;
+
+    *first += step;
+    if ( *first > limit ) {
+        *first = limit;
+    }
+    if ( *first < 0 ) {
+        *first = 0;
     }
 }
 
@@ -1473,25 +1488,16 @@ static int held_next( int hundredths )
 static void scroll_press( int top, int bottom, int *first, int rows, int total )
 {
     int part = sbar_hit( top, bottom, 0, *first, rows, total, mouse.row );
-    int limit = total - rows, step, got, delay = 40;
+    int step, got, delay = 40;
     int arrow = part == SB_UP || part == SB_DOWN;
 
-    if ( limit < 0 ) {
-        limit = 0;
-    }
     if ( part == SB_NONE ) {
         return;
     }
     for ( ;; ) {
         step = part == SB_UP ? -1 : part == SB_DOWN ? 1 : part == SB_PGUP ? -(rows - 1)
                : part == SB_PGDN ? rows - 1 : 0;
-        *first += step;
-        if ( *first > limit ) {
-            *first = limit;
-        }
-        if ( *first < 0 ) {
-            *first = 0;
-        }
+        scroll_by( first, rows, total, step );
         redraw_now();
         /* an arrow waits longer before its first again than between the
            rest, so that a click is one line; and the pointer moving on the
@@ -1732,10 +1738,40 @@ static void progs_press( void )
     }
 }
 
+/* the wheel: the list under the pointer - the programs, a tree, a
+   window's files - WHEEL_LINES lines a notch, as its scroll bar's arrows
+   move it.  Nothing is chosen, and the focus stays where it was. */
+static void app_wheel( void )
+{
+    FWIN *win;
+    int index, step = mouse.wheel * WHEEL_LINES;
+
+    if ( prog_head >= 0 && mouse.row >= prog_head && mouse.row <= prog_last ) {
+        scroll_by( &prog_top, prog_last - prog_first + 1, prog_count(), step );
+        return;
+    }
+    for ( index = 0; index < nwins; index++ ) {
+        win = &wins[index];
+        if ( mouse.row < win->row_head || mouse.row > win->row_bot ) {
+            continue;
+        }
+        if ( mouse.col >= win->file_left ) {
+            scroll_by( &win->top, win_rows( win ), win->files.count, step );
+        } else if ( opt.view != VIEW_ALL && win_ok( win ) ) {
+            scroll_by( &win->tree_top, win_rows( win ), win->tree->nvis, step );
+        }
+        return;
+    }
+}
+
 static void app_mouse( void )
 {
     int index;
 
+    if ( mouse.kind == ME_WHEEL ) {
+        app_wheel();
+        return;
+    }
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;
     }

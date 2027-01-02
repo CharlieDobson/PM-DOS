@@ -153,12 +153,19 @@ int   scr_word_at( const char *text, int origin, const char *word, int col );
 /* ------------------------------------------------------------------ */
 /* the mouse: the left button, as events on screen cells               */
 /* ------------------------------------------------------------------ */
-enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE };
+enum { ME_DOWN, ME_UP, ME_DRAG, ME_DOUBLE,
+       ME_WHEEL };              /* the wheel turned (SCR_WHEEL): "wheel"
+                                   notches, away from the hand negative */
+
+#define WHEEL_LINES     3       /* lines a notch of the wheel scrolls */
+#define WHEEL_MOST      127     /* the most notches one ME_WHEEL says */
 
 typedef struct {
     int kind;                   /* ME_* */
-    int row, col;               /* the cell it happened on */
+    int row, col;               /* the cell it happened on; the wheel's is
+                                   the cell the pointer was on */
     int shift;                  /* the shift keys at the time */
+    int wheel;                  /* ME_WHEEL */
 } MEVENT;
 
 extern MEVENT mouse;            /* what the last K_MOUSE was */
@@ -205,6 +212,9 @@ typedef SCR_CELL CELL;          /* something else (QBASIC's stack) */
                                    all the same, as scr_cursor_park does
                                    (QBasic 1.1 parks it at the corner while
                                    the bar has the keys) */
+#define SCR_WHEEL        0x80   /* the mouse's wheel comes as ME_WHEEL.  A
+                                   program that does not say this is never
+                                   told of the wheel */
 
 typedef struct {
     int options;                /* SCR_* */

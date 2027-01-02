@@ -2850,7 +2850,9 @@ IOS_MSINJECT    EQU     IOSVC + 0B4h            ; as if the mouse had sent it:
                                                 ; packet; BH = 2: CL, CH, DL,
                                                 ; DH = BL serial bytes
                                                 ; BH = 3: a PS/2 packet through
-                                                ; the 8042 (D3h) and IRQ 12
+                                                ; the 8042 (D3h) and IRQ 12;
+                                                ; BH = 4: CL = notches of the
+                                                ; wheel, toward the hand positive
 IOS_MSI15       EQU     IOSVC + 0B8h            ; ESI -> a box's context at an
                                                 ; INT 15h.  CF clear if the
                                                 ; driver answered it
@@ -3586,6 +3588,9 @@ PLM_EQUIP       EQU     10      ; db - the BIOS's equipment byte: bit 2 is
                                 ;      its own opinion about a mouse
 PLM_HW          EQU     11      ; db - what was found, MS_*
 PLM_TRIES       EQU     12      ; db - resets sent
+PLM_WHEEL       EQU     13      ; db - the ID after it was asked for its
+                                ;      wheel: 03h a wheel, 00h none, FFh
+                                ;      no answer (ms_ps2wheel)
 
 PLI_FIRST       EQU     16      ; eight devices from here, PLI_LEN each:
 PLI_LEN         EQU     12      ; two to a channel, master first
@@ -3750,6 +3755,10 @@ MS_SERIAL       EQU     2                       ; a serial one on IRQ 3 or 4
 MS_USB          EQU     3                       ; or a USB one (IO\USBHID.INC),
                                                 ; which is the kernel's from
                                                 ; the moment it is plugged in
+MSW_PS2         EQU     01h                     ; ms_haswheel: the PS/2 mouse
+MSW_USB         EQU     02h                     ; has a wheel, a USB one has,
+MSW_TEST        EQU     04h                     ; or a test turned one
+                                                ; (IOS_MSINJECT)
 MSTOK_BOX       EQU     10000h                  ; an owner token: a DOS box's
                                                 ; program is this plus its PSP
                                                 ; segment, a native one its
@@ -4731,6 +4740,17 @@ IMG_MEM_MAX     EQU     2949120         ; 5,760 sectors
 ; F1h AL=2Bh's functions, in bits 16-23 of EAX
 IMEM_LOAD       EQU     0               ; ESI/ECX the bytes, EDX the file
 IMEM_COPY       EQU     1               ; the image back out, to EDI
+
+; F1h AL=2Fh's functions, in bits 16-23 of EAX: the clipboard
+; (CLIP.INC).  BX is the format in all of them.
+CLF_ASK         EQU     0               ; -> EAX bytes held, EDX changes
+CLF_PUT         EQU     1               ; ESI/ECX the bytes to hold
+CLF_GET         EQU     2               ; EDI/ECX the room -> EAX copied,
+                                        ; EDX held
+CLF_EMPTY       EQU     3               ; nothing held any more
+CLF_SET         EQU     4               ; as CLF_PUT, and the other formats go
+CLIP_TEXT       EQU     1               ; the format everybody reads: text
+                                        ; in the code page, CR LF, no zero
 
 ;---------------------------------------------------------------------
 ; One PHYSICAL DISK, which is the other half of the sentence above: a

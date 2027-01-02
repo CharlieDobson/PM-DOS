@@ -484,10 +484,20 @@ enum { ME_DOWN,                 /* a button went down: "button" says which */
        ME_DRAG,                 /* the pointer moved with a button held: "button" is those held */
        ME_DOUBLE,               /* a second press */
        ME_MOVE,                 /* the pointer moved with none held - only after mouse_moves( 1 ) */
-       ME_WHEEL };              /* the wheel turned: "wheel" notches, away from the hand negative */
+       ME_WHEEL,                /* the wheel turned: "wheel" notches, away from the hand negative */
+       ME_MIDDLE };             /* the middle button (the wheel, pressed) went down: see DISP_MIDDLE */
 
 #define MBTN_LEFT       1
 #define MBTN_RIGHT      2
+#define MBTN_MIDDLE     4       /* ME_MIDDLE's "button", and nothing else's */
+
+/* THE MIDDLE BUTTON IS FOR THE PROGRAM THAT ASKS FOR IT.  A program
+   whose SYS.H defines DISP_MIDDLE is told of each press of it as
+   ME_MIDDLE - a kind of its own, so that no menu, dialog or handler
+   that takes a press for the left button's takes this for one.  Its
+   release and its drags are not told, and it is never among the
+   buttons held.  Without DISP_MIDDLE nothing is compiled in and the
+   button does nothing, as before. */
 
 typedef struct {
     int kind;                   /* ME_* */
@@ -535,7 +545,7 @@ void  mouse_shape( int shape );
 /*   FF FA tt          a wait of tt tenths of a second, key_idle       */
 /*                     running                                         */
 /*   FE bb rr cc       the mouse on the middle of cell rr, cc with     */
-/*                     buttons bb (1 left, 2 right) held               */
+/*                     buttons bb (1 left, 2 right, 4 middle) held     */
 /*   FF FD bb xl xh yl yh   the mouse at pixel x, y (two bytes each,   */
 /*                     low first) with buttons bb held; on a text      */
 /*                     screen the pixel is turned into its cell        */

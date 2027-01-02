@@ -299,6 +299,7 @@ QTYPE  value_type( QTYPE vtype );               /* a fixed string's value is a s
 SYM   *c_array_slot( int need_dims );           /* name() for LBOUND, ERASE... */
 int    const_expr( CELL *val, QTYPE *type, STR **sval );
 void   c_call_args( PROC *proc, int parens );
+void   c_abs_arg( void );               /* CALL ABSOLUTE's: the address, the size */
 int    c_whole_array( int at_end );     /* the line check: "name()" passed over */
 void   c_call_back( int base );                 /* after the call: element copies back */
 SYM   *c_label_ref( int module_level );         /* a line number or label; fixup */

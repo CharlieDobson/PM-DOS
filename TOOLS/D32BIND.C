@@ -32,6 +32,17 @@
  * NOT for a program that looks for something behind its own image in
  * its own file: QBRUN.EXE's program is appended there.
  *
+ *     D32BIND <program> <stub> /S:<size>
+ *
+ * sets the stack the program asks PM-DOS for: the header's stack field,
+ * which divides the room above the program between its heap and its
+ * stack (exec_load).  <size> is in bytes, or has K or M behind it:
+ * /S:512K.  A start-up file puts 64K there, and the linker for Open
+ * Watcom has no way to say otherwise; a program that calls itself
+ * deeply, or keeps large arrays on the stack, says so here.  From 4K
+ * to 1024M, rounded up to 16 bytes.  /T and /S: may both be given, in
+ * either order.
+ *
  * TWO THINGS ARE MADE TRUE HERE, because the kernel depends on both:
  *
  *   - The stub's fixup table starts at 40h or later.  That is what
@@ -66,7 +77,11 @@
 
 #define D32_HDRLEN  32          /* D32H_SIZE in PMDOS.INC */
 #define D32H_BSS    16          /* dd - bytes to zero after the image */
+#define D32H_STACK  20          /* dd - the stack the program asks for */
 #define END_MARKLEN 8           /* 'D32END',0,0 - DOSINT.ASM's last segment */
+
+#define STACK_MIN   0x1000UL        /* what the kernel gives whatever is asked */
+#define STACK_MAX   0x40000000UL
 
 static uint16_t get16( const uint8_t *at )
 {
@@ -156,15 +171,68 @@ static long trim_zeros( uint8_t *image, long size )
     return end;
 }
 
+/* /S:'s size: digits, then nothing, K or M.  The bytes, rounded up to
+   16, or 0 when the text is not a size from STACK_MIN to STACK_MAX. */
+static uint32_t stack_size( const char *text )
+{
+    unsigned long  value = 0;
+    unsigned long  digit;
+
+    if ( *text < '0' || *text > '9' ) {
+        return 0;
+    }
+    while ( *text >= '0' && *text <= '9' ) {
+        digit = (unsigned long)( *text - '0' );
+        if ( value > ( STACK_MAX - digit ) / 10 ) {
+            return 0;
+        }
+        value = value * 10 + digit;
+        text++;
+    }
+    if ( *text == 'K' || *text == 'k' ) {
+        if ( value > STACK_MAX / 1024 ) {
+            return 0;
+        }
+        value *= 1024;
+        text++;
+    } else if ( *text == 'M' || *text == 'm' ) {
+        if ( value > STACK_MAX / ( 1024UL * 1024UL ) ) {
+            return 0;
+        }
+        value *= 1024UL * 1024UL;
+        text++;
+    }
+    if ( *text != '\0' || value < STACK_MIN || value > STACK_MAX ) {
+        return 0;
+    }
+    return (uint32_t)( ( value + 15 ) & ~15UL );
+}
+
 int main( int argc, char **argv )
 {
     uint8_t       *program, *stub, *front;
     long           program_size, stub_size, image_start, front_size, image_offset, image_size;
     uint32_t       header, new_header, table, fixups, declared, pointed;
+    uint32_t       stack = 0;
+    int            trim = 0;
+    int            arg;
     FILE          *out;
 
-    if ( argc != 3 && !( argc == 4 && ( strcmp( argv[3], "/T" ) == 0 || strcmp( argv[3], "/t" ) == 0 ) ) ) {
-        printf( "usage: D32BIND <program> <stub> [/T]\n" );
+    for ( arg = 3; arg < argc; arg++ ) {
+        if ( strcmp( argv[arg], "/T" ) == 0 || strcmp( argv[arg], "/t" ) == 0 ) {
+            trim = 1;
+        } else if ( ( strncmp( argv[arg], "/S:", 3 ) == 0 || strncmp( argv[arg], "/s:", 3 ) == 0 ) ) {
+            stack = stack_size( argv[arg] + 3 );
+            if ( stack == 0 ) {
+                printf( "D32BIND: the stack size must be from 4K to 1024M\n" );
+                return 2;
+            }
+        } else {
+            break;
+        }
+    }
+    if ( argc < 3 || arg < argc ) {
+        printf( "usage: D32BIND <program> <stub> [/T] [/S:<size>]\n" );
         return 2;
     }
 
@@ -175,8 +243,11 @@ int main( int argc, char **argv )
         return 1;
     }
     image_size = program_size - image_start;
-    if ( argc == 4 ) {
+    if ( trim ) {
         image_size = trim_zeros( program + image_start, image_size );
+    }
+    if ( stack != 0 ) {
+        put32( program + image_start + D32H_STACK, stack );
     }
 
     stub = load( argv[2], &stub_size );

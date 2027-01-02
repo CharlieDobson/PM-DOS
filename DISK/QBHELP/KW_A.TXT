@@ -31,10 +31,19 @@ memory, usually in an INTEGER array.
 The machine code must end with a far return that also removes its
 arguments from the stack.
 
-In this QBasic there is no real mode to run 16-bit machine code in, so
-CALL ABSOLUTE stops with "Advanced feature unavailable".  A program that
-uses CALL ABSOLUTE still loads and can be edited; the error comes only
-when the statement runs.
+This QBasic is a 32-bit program and carries the machine code out itself,
+one instruction at a time.  The code can use the instructions of the
+8086 and the 80186, and can call the mouse driver with interrupt 33h.
+These stop the program with "Advanced feature unavailable":
+
+    {o} An instruction of the 386 or of the math coprocessor.
+    {o} Any interrupt other than 33h.
+    {o} Code that is not in the program's own memory.
+    {o} Asking the mouse driver to call the program when the mouse
+      moves (functions 0Ch, 14h and 18h).  Ask for the position and
+      the buttons instead (functions 3, 5 and 6).
+
+CALL ABSOLUTE takes up to 32 arguments here.
 
 Example:
     DIM code%(20)

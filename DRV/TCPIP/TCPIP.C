@@ -207,7 +207,24 @@ typedef struct {
 #define TLS_REC_MAX  18432           /* largest record body (matches NSTLS REC_MAX) */
 #define TLS_RECCAP   (TLS_REC_MAX + 8)  /* room for one record (header + body) */
 #define TLS_STK_SIZE 32768           /* the crypto's private stack (from the pool) */
-#define TLS_POOL     0x50000UL        /* the TLS heap, grabbed at load (320K) */
+/* THE TLS HEAP HOLDS FOUR CONNECTIONS (2027-01-01).  It was 320K: the
+   trust bundle (26K), the crypto's stack (32K) and one connection, whose
+   handshake state, record buffers and certificate chain come to 160K
+   and a little more while a buffer grows - 200K is what one is counted
+   as.  A browser fetches a page's parts four at a time, and with one
+   connection each https part waited for the one before.  So the heap is
+   the old 320K and 200K for each connection past the first.  When the
+   arena cannot give that, TLSRT.C asks for a connection less at a time
+   (tls_sizes), down to what it always tried.
+   THE COUNT IS KEPT, NOT FOUND OUT.  tls_begin refuses a handshake when
+   the heap's connections are all taken: without that a fifth would
+   start in what the four had left over, and some record of one of the
+   five would later find no memory - a failure at no fixed place.  The
+   refusal is NET_TLSFAIL, as running out always was. */
+#define TLS_FIRST    0x50000UL          /* the bundle, the stack and one connection */
+#define TLS_EACH     0x32000UL          /* one connection more (200K) */
+#define TLS_CONNS    4                  /* connections the heap is sized for */
+#define TLS_POOL     ( TLS_FIRST + ( TLS_CONNS - 1 ) * TLS_EACH )      /* grabbed at load (920K) */
 
 static SOCKET sock[SOCK_MAX];
 
@@ -219,6 +236,7 @@ static unsigned int tls_catotal; /* bytes the bundle will be */
 static uint8_t *tls_stk;        /* the crypto stack's base */
 static uint32_t tls_stktop;     /* ...and its top (ESP starts here) */
 static uint8_t  tls_scratch[TLS_RECCAP]; /* one outbound record */
+static unsigned int tls_most = 1;        /* connections the heap holds (tls_begin) */
 
 extern uint32_t __cdecl tls_run( void *newtop, void *fn, void *arg );
 extern unsigned int tlsrt_init( unsigned int want ); /* grab the TLS heap pool; 0 if none */
@@ -2969,6 +2987,14 @@ static uint8_t cert_why( int verr )
 static void tls_begin( SOCKET *s )
 {
     const char *host = s->host[0] ? s->host : NULL;
+    unsigned int held = 0;
+    int i;
+
+    /* no more connections than the heap was sized for (TLS_POOL) */
+    for ( i = 0; i < SOCK_MAX; i++ ) {
+        if ( sock[i].tc != NULL || sock[i].trx != NULL ) held++;
+    }
+    if ( held >= tls_most ) { s->tls_state = TLSX_FAIL; s->err = NET_TLSFAIL; return; }
 
     if ( tls_stk == NULL ) {
         tls_stk = (uint8_t *)malloc( TLS_STK_SIZE );
@@ -3096,7 +3122,7 @@ static void tls_service( void )
         if ( !sock[i].used || !sock[i].tls ) continue;
         tls_drive( &sock[i] );
         /* A FAILED HANDSHAKE KEEPS ITS REASON, NOT ITS MEMORY.  The crypto
-           state is most of the 320K TLS pool, and it was let go only at
+           state was most of the TLS pool (320K then), and it was let go only at
            SOCK_CLOSE: a program that ended without closing a socket that
            had failed (TLSTEST did) left the next TLS socket no memory, and
            its failure looked like the certificate's (2026-11-02) */
@@ -3108,7 +3134,21 @@ static void tls_service( void )
 /* the pump: drain the card, run the timers                          */
 /* ---------------------------------------------------------------- */
 
-static void pump( void )
+/* THE TICK TAKES THE FRAMES IN AND LEAVES TLS ALONE ("arith" 0).  A
+   handshake's arithmetic is tenths of a second on a fast machine and
+   seconds on a slow one, and a tick runs with interrupts off: while it
+   ran there, no card's interrupt was served, and what arrived stayed
+   in the card.  One TLS connection never has more on its way than its
+   window, 4K, and that fitted any card; with four, the frames that came
+   during one handshake were more than an RTL8139's 8K ring holds, the
+   ring overflowed, and the three other connections waited 1.5 s and
+   then 3.3 s for the server to send again (2027-01-01, QEMU, Cerulean
+   on a page with ten parts: 1.4 s on one connection, 6.0 s on four).
+   So TLS moves only in a program's call, where interrupts are on and
+   the card's driver keeps emptying the card into its queue.  Nothing is
+   lost by it: a program learns of a handshake or of plaintext only by
+   calling, and every call pumps first. */
+static void pump( int arith )
 {
     unsigned int len;
     int budget = 64;
@@ -3119,7 +3159,7 @@ static void pump( void )
         seed_stir( len );               /* when it came */
         eth_input( rx_frame, len );
     }
-    tls_service();      /* advance any TLS socket over the bytes just taken in */
+    if ( arith ) tls_service(); /* advance any TLS socket over the bytes just taken in */
 }
 
 static void timers( void )
@@ -4169,7 +4209,7 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
 
     pumping = 1;
     seed_stir( fn ^ ( nds_caller << 8 ) );     /* when the call came */
-    pump();
+    pump( 1 );
     /* A CALLER POLLING THE STACK HOLDS THE TICK OFF, as NETBEUI.SYS has
        it: a tick that comes while a call runs finds pumping set and does
        nothing.  SMBFS polls from the redirector with interrupts on, so
@@ -4215,7 +4255,7 @@ int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
            was empty until nic_service), and run the timers the tick
            otherwise would */
         nic_service();
-        pump();
+        pump( 1 );
         timers();
         *answer = 0;
         result = 0;
@@ -4278,9 +4318,16 @@ int __cdecl nd_init( const char *line )
     /* reserve the TLS heap now, while the arena is still plentiful: a TLS
        socket wants ~200K, and once WfW is up and parks the kernel the arena
        is nearly gone.  Without it, TLS sockets just fail to open. */
-    if ( tlsrt_init( TLS_POOL ) == 0 )
-        nds_print( "TCP/IP: no memory for TLS; HTTPS sockets will not open\r\n" );
-    else ca_load();
+    {
+        unsigned int got = tlsrt_init( TLS_POOL );
+
+        if ( got == 0 ) {
+            nds_print( "TCP/IP: no memory for TLS; HTTPS sockets will not open\r\n" );
+        } else {
+            tls_most = got > TLS_FIRST ? 1 + ( got - TLS_FIRST ) / TLS_EACH : 1;
+            ca_load();
+        }
+    }
     clock_take();
 
     nds_tickhook();
@@ -4328,7 +4375,7 @@ void __cdecl nd_tick( void )
 {
     if ( !running || pumping ) return;
     pumping = 1;
-    pump();
+    pump( 0 );
     timers();
     pumping = 0;
 }

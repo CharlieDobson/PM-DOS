@@ -11,7 +11,7 @@ and hobbyists a way to utilize a familiar command line interface and to build
 applications that can break the 640K memory barrier of traditional MS-DOS
 platforms.
 
-## Disclaimer:
+## Disclaimer
 THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
 OR IMPLIED, INCLUDING THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
 FITNESS FOR A PARTICULAR PURPOSE. IN NO EVENT SHALL THE AUTHOR BE LIABLE
@@ -31,9 +31,14 @@ IT ENTIRELY AT YOUR OWN RISK.
 - Built-in disk cache, delete protection and ISA Plug and Play
 - Disk and CD-ROM images mounted as drives
 - USB keyboards, mice and flash drives
+- Built-in mouse driver with wheel and middle button support, and a
+  clipboard that native and DOS programs share
 - TCP/IP and NetBEUI networking: NET USE drive letters on SMB1/2/3 shares,
   file sharing with SMBSRV, and FTP, TELNET, WGET (with HTTPS), SNTP,
   PING and IPCONFIG
+- Cerulean, a web browser with tabs: HTML and CSS, PNG, GIF and JPEG
+  pictures, web fonts, forms, cookies, a page cache and HTTPS
+  (TLS 1.2 and 1.3)
 - Runs Windows 3.1 and Windows for Workgroups 3.11 in 386 enhanced mode
 - Multiple configurations in CONFIG.SYS
 - Native SCANDISK, DEFRAG, DOSSHELL, EDIT, QBASIC, DEBUG, MODE, XARC

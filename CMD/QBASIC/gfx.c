@@ -59,6 +59,7 @@ static int      hw_set;         /* the hardware mode is on the screen */
    kept (as BSS they would be zeros on the disk in QBRUN.EXE and in every
    program made from it). */
 #define MAX_H       480
+#define MAX_W       640
 static uint16_t *span_lo, *span_hi;
 static int      mark_top = MAX_H, mark_bottom = -1;
 static uint8_t  (*dac_sent)[4];
@@ -606,17 +607,13 @@ int gfx_dirty( void )
 /* The changed lines of the page shown, onto the screen.  A four-plane
    mode goes in bands: from a changed line, the changed lines of the next
    BAND, each band's bytes the widest of its lines' spans. */
-void gfx_flush( void )
+static void flush_out( void )
 {
     uint8_t *pic, *planes[4];
     int y, x, p, bx0, bx1, nb, top, bottom, last;
     uint32_t off, acc;
     const uint8_t *px;
 
-    if ( gm == NULL || !hw_set || mark_bottom < mark_top ) {
-        unmark();
-        return;
-    }
     pic = gpages[gvpage];
     if ( gm->hw == 0x13 ) {
         for ( y = mark_top; y <= mark_bottom; y++ ) {
@@ -699,6 +696,32 @@ void gfx_flush( void )
     unmark();
 }
 
+/* ...with a program's mouse pointer kept off the part being written
+   (MOUSE.C): the driver draws that pointer into the same video memory,
+   and would put back what was under it before this copy */
+void gfx_flush( void )
+{
+    int y, x0 = MAX_W, x1 = -1, began;
+
+    if ( gm == NULL || !hw_set || mark_bottom < mark_top ) {
+        unmark();
+        return;
+    }
+    for ( y = mark_top; y <= mark_bottom; y++ ) {
+        if ( span_lo[y] <= span_hi[y] ) {
+            if ( span_lo[y] < x0 ) {
+                x0 = span_lo[y];
+            }
+            if ( span_hi[y] > x1 ) {
+                x1 = span_hi[y];
+            }
+        }
+    }
+    began = x1 >= x0 ? mou_draw_begin( x0, mark_top, x1, mark_bottom ) : 0;
+    flush_out();
+    mou_draw_end( began );
+}
+
 static void read_fonts( void );
 static void need_font8( void );
 
@@ -772,11 +795,13 @@ static void reset_view( void )
 /* SCREEN 0: back to the text screen */
 static void text_mode( void )
 {
+    mou_mode_before();
     free_pages();
     gm = NULL;
     gfx_restore();
     con_set_geometry( 25, 80, 8 );
     con_show();
+    mou_mode_after();
 }
 
 static int set_mode( int mode )
@@ -801,6 +826,7 @@ static int set_mode( int mode )
         span_hi = span_lo + MAX_H;
         dac_sent = (uint8_t (*)[4])(span_hi + MAX_H);
     }
+    mou_mode_before();
     free_pages();
     gm = &modes[i];
     mark_top = 0;                               /* every line's span to none */
@@ -832,6 +858,7 @@ static int set_mode( int mode )
     default_palette();
     apply_palette();
     mark_all();
+    mou_mode_after();
     return 1;
 }
 

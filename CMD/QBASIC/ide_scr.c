@@ -26,7 +26,7 @@ PALETTE pal;
 
 static int lines_set;
 
-static const SCRSTYLE qb_style = { SCR_ALT_TICK | SCR_ALT_PAD | SCR_HIDE_MOVES, NULL, NULL };
+static const SCRSTYLE qb_style = { SCR_ALT_TICK | SCR_ALT_PAD | SCR_HIDE_MOVES | SCR_WHEEL, NULL, NULL };
 
 /* ------------------------------------------------------------------ */
 /* colors: QBasic's own                                                */

@@ -2764,6 +2764,10 @@ dvs_do2F:
         call    share_int2F             ; AX=1000h: SHARE is installed, and
                                         ; SHARE.EXE must be told so
         jnc     d2f_out
+        call    clip_int2F              ; AH=17h: the clipboard, asked for
+                                        ; the way a DOS program asks
+                                        ; Windows for Windows' own
+        jnc     d2f_out
         call    win_int2F               ; and the 16xx Windows family, whose
                                         ; 1605h asks for a park in either
                                         ; mode: the caller looks at

@@ -666,11 +666,15 @@ static int start_run( void )
     return 1;
 }
 
-/* the editor back: its screen, the mouse */
+/* the editor back: its screen, the mouse - which a program's machine
+   code may have been using (MOUSE.C): what that program made of the
+   driver is put by, and the driver is reset on the editor's screen */
 static void back_to_editor( void )
 {
+    mou_keep();
     gfx_restore();
     scr_invalidate();
+    mou_editor();
     mouse_hide( 0 );
 }
 
@@ -1642,11 +1646,54 @@ static int status_click( int col )
 
 static void global_key( int key );
 
+/* the wheel: the window under the pointer - the active one, with the
+   pointer on none - scrolls WHEEL_LINES lines a notch, and stays as
+   active or not as it was.  A window of the program's text scrolls as
+   Ctrl+Up and Ctrl+Down scroll it, and through the same door (view_key):
+   a line typed on is checked when the cursor has to leave it, and the
+   scrolling ends there. */
+static void app_wheel( void )
+{
+    VIEW *view;
+    int index, target = active, steps = mouse.wheel * WHEEL_LINES, was;
+    int key = steps < 0 ? K_CUP : K_CDOWN;
+
+    if ( help_shown() && !maximized && mouse.row >= 1 && mouse.row <= help_rows() ) {
+        target = 3;
+    } else {
+        for ( index = 0; index < 3; index++ ) {
+            view = &views[index];
+            if ( is_shown( index ) && mouse.row >= view->row && mouse.row < view->row + view->height ) {
+                target = index;
+            }
+        }
+    }
+    if ( target == 3 ) {
+        help_scroll( steps );
+        return;
+    }
+    view = &views[target];
+    if ( steps < 0 ) {
+        steps = -steps;
+    }
+    while ( steps-- > 0 ) {
+        was = view->dirty;
+        view_key( view, key );
+        if ( was && !view->dirty ) {
+            break;
+        }
+    }
+}
+
 static void app_mouse( void )
 {
     VIEW *view;
     int index, part, key;
 
+    if ( mouse.kind == ME_WHEEL ) {
+        app_wheel();
+        return;
+    }
     if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
         return;
     }

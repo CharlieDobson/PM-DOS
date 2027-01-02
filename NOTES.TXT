@@ -52475,3 +52475,1035 @@ VM's, read back byte for byte.  On a boot of a copy of each, CHKDSK C:
 was clean before and after XARC made and tested a zip and a 7z, which
 7-Zip on the host also tests OK.  The VM's PMDOS3.IMG whole (VM backups
 .bak-20261230-2350).  S:'s old files are in C:\Temp\pmk\xa4g-2182\bak2.
+
+
+CHECKERS.BAS: CHECKERS AGAINST THE COMPUTER, FOR QBASIC (2026-12-31)
+---------------------------------------------------------------------
+Charlie: "Build CHECKERS.BAS for PM-DOS using PM-DOS's QBASIC
+application.  It should allow the user to select what color they want
+to play and should be single player only."  And while it was being
+made: "Traditionally checkers is black vs red."
+
+DISK\CHECKERS.BAS, plain QBasic 1.1 (1,464 lines with keys only, 1,632
+with the mouse).  American checkers, Black against Red, Black first; the
+player picks a side and one of three levels on the opening screen and
+plays the computer.  SCREEN 12, or SCREEN 9 where a display has no VGA
+(same drawing, 38-line cells).  First made with keys only, CALL ABSOLUTE
+being "Advanced feature unavailable" then; the mouse came the same day
+(the next entry).
+Arrows (Home, PgUp, End, PgDn go diagonally), Enter to pick a piece and
+to place it, Tab to the next piece or square, H hint, U undo, S sound,
+N new game, Esc quit.  Jumps are forced; a jump with one way on plays
+itself out, one with a choice asks at each square.  Draw after 40 moves
+a side with no jump and no man moved.
+
+The computer: negamax with alpha-beta over a 46-cell board (steps of 4
+and 5), jumps played out before a position is scored, one killer move a
+ply, a ply deeper each round until the level's depth or seconds: Easy 2
+plies, Normal 4, Hard 12 or 8 seconds.  The first move of each side is
+held to 2 and 4 plies.
+
+TESTED.  The move generator against the published counts of checkers
+positions from the start, to 9 plies (3,963,680).  On PM-DOS in QEMU,
+keys through the monitor: both sides, the three levels, hint, undo,
+sound switch, quit to the prompt, and loaded in the editor and run with
+F5.  In QBHOST with key scripts and the picture read back by POINT:
+whole games to "You win!" and "The computer wins.", the draw, a double
+jump with a choice, kings, the undo list at its limit, the EGA mode.
+Fifteen games of the computer against itself at mixed levels ended
+without an error.  On PM-DOS in DOSBox-X at 23,880 cycles (a 486DX2-66
+or so): about 500 positions a second, the whole screen drawn in 0.66 s,
+a cursor step in 5 ms.  The same file runs under MS-DOS 6.22's QBasic
+1.1 (in that QEMU guest a grey arrow key counted twice and the keypad's
+did not - not looked into).
+
+NOT TESTED.  Real hardware.  The sounds, by ear.  A display with EGA
+only (SCREEN 9 was forced in QBHOST).
+
+  DELIVERED: DISK\CHECKERS.BAS, and the file put in the root of
+IMAGES\HD16.IMG and of the VM's HD16.IMG (VM backup .bak-20261231-2006):
+QBASIC /RUN CHECKERS.  NOT in HD32.IMG, and NOT in BUILD.CMD, MKHD.CMD
+or SETUP.LST: no disk is built with it yet (Setup disk 2 is full).
+The copy with the mouse replaced this one on both images (next entry).
+
+
+QBASIC: THE MOUSE FOR BASIC PROGRAMS - CALL ABSOLUTE (2026-12-31)
+-----------------------------------------------------------------
+Charlie, after "Why is CALL ABSOLUTE not available?": "yes, we need the
+mouse to work for QBASIC programs."
+
+A BASIC program reaches the mouse the way every QBasic program does: a
+few bytes of 8086 code in an array or a string, run by CALL ABSOLUTE,
+that load the registers and do INT 33h.  QBASIC and QBRUN are 32-bit
+programs with no real mode under the BASIC program, so they now carry
+that code out themselves.
+
+  CMD\QBASIC\CPU86.C, CPU86.H (new).  An 8086/80186 interpreter: all
+of the 8086 and the 186's PUSHA, POPA, BOUND, IMUL by a constant, PUSH
+of a constant, INS/OUTS, shifts by a count, ENTER, LEAVE.  Memory goes
+through MACH.C's PEEK and POKE rules, so the code sees what the BASIC
+program sees; IN and OUT go by INP's and OUT's.  Every 4,096
+instructions it lets Ctrl+Break in.
+
+  MACH.C rtf_CALLABS.  A far call to DEF SEG:offset with DS = ES = SS =
+DGROUP, the offsets of the arguments pushed first to last, QBasic's
+frame.  An argument that is not in DGROUP (a $DYNAMIC array's element,
+a LONG, a string's descriptor) is copied in and copied back.  Up to 32
+arguments (QBasic's own limit was not measured; 33 is "Argument-count
+mismatch" here).  COMP.C and CEXPR.C hand the run time each argument's
+address and size.
+
+  MOUSE.C (new).  INT 33h from the code goes to the kernel's mouse
+driver.  Pointers in ES:DX (09h, 12h, 16h, 17h) are checked against the
+program's memory and copied.  The editor's own mouse state is put by
+while the program runs and the program's while the editor is up, so F4,
+Ctrl+Break and the Immediate window show each its own pointer.  A
+SCREEN or WIDTH change hides the pointer and gives the new mode's
+ranges, as MOUSE.COM 8.20 was seen to do under QBasic 1.1.  The
+graphics pages are drawn with the pointer lifted.
+
+NOT SUPPORTED, all "Advanced feature unavailable" (73) but the first:
+  - INT 0 from the code is "Division by zero".
+  - Any interrupt other than 33h.
+  - 386 instructions (66h, 67h, 0Fh opcodes, FS, GS), x87 instructions,
+    HLT.
+  - Code outside the program's own memory (the ROM, say).
+  - Mouse event handlers (0Ch, 14h with events): the kernel would call
+    16-bit code that is not there.  18h answers FFFFh, 1Fh only hides
+    the pointer, 20h, 4Dh and 6Dh do nothing.
+  - 17h restores only one of the last four blocks 16h handed out,
+    unchanged; any other block restores nothing.
+
+THE KERNEL (IO\MOUSE.INC, IO\CONSOLE.INC), five things found on the way:
+  1. 10h (the region to keep the pointer out of) lifted and redrew the
+     pointer on every call, in or out of the region > the pointer
+     flickered all through a program's drawing > ms_incond; 10h redraws
+     only when the pointer is inside.
+  2. 21h/F004h and F005h hid the text pointer for every cell write,
+     wherever on the screen > the pointer was gone half the time in a
+     program that prints a lot > ms_conhide_at lifts the pointer only
+     when the write covers its cell.
+  3. ms_gran used the last drawn mode's cell size for a hidden pointer
+     > positions in 8-pixel steps after SCREEN 12 > the screen is
+     measured when nothing is drawn.
+  4. ms_slot read a native program's size in bytes from a descriptor
+     that counts pages past 1 MB > every INT 33h call that passes a
+     block (09h, 12h, 16h, 17h) from a program bigger than 1 MB did
+     nothing > the limit is shifted when the G bit is set.
+  5. 17h took the mickey ratios from the block as given, and ms_motion
+     divides by them > a zero there was a divide error in ring 0 > a
+     ratio of 0 or less becomes 8 and 16.
+
+REVIEW OF THE NEW C (defect > effect > fix):
+  - 17h passed the program's bytes to the driver: handler addresses and
+    ratios > a BASIC string could plant both in the kernel > QBASIC
+    keeps its own copies of what 16h gave (four) and restores only a
+    block equal to one.
+  - mou_exit left the editor's state marked as put by > the console's
+    exit restored a mouse state after the reset > cleared there.
+  Nothing else found: the argument count is checked against 32, sizes
+  are 16 bits, the copy area cannot wrap, register and segment numbers
+  are masked, the work block of a call Ctrl+Break ended is freed at the
+  next call or at reset.
+
+DISK\CHECKERS.BAS plays with the mouse now (1,632 lines): click a piece
+and a square, the right button drops the pick, the lines of the key
+list and of the opening screen take clicks, "Quit?  Yes  No" too.
+Without a driver the game is the keyboard game and the "Click" line is
+not shown.  The same file under QBasic 1.1 on MS-DOS 6.22: with
+MOUSE.COM 8.20 it plays by click, without it by keys.
+
+HELP.  QBHELP\KW_A.TXT (CALL ABSOLUTE), 2ERRORS.TXT (73), 0GENERAL.TXT
+(the PM-DOS differences), DISK\QBASIC.HLP rebuilt: 211,402 bytes.
+
+TESTED.  159 pieces of machine code x 7 sets of registers, flags and
+memory compared: QBHOST against QBasic 1.1 on MS-DOS 6.22 (153 the
+same, 6 differ by addresses only), and QBASIC on PM-DOS the same as
+QBHOST.  Arguments of every kind, 32 of them, the same on all three.
+90,000 calls with copies, strings and 16h/17h: FRE(-1) does not move.
+On PM-DOS in QEMU with its PS/2 mouse moved and clicked through the
+monitor: reset, show, hide, position, buttons, press counts, mickeys,
+a 16x16 pointer from 09h, 15h/16h/17h, text and SCREEN 7, 9, 12, 13,
+WIDTH 80,50, drawing under a moving pointer with not a pixel left
+behind, F4, Ctrl+Break out of machine code that never ends, the
+Immediate window, Make EXE File and the EXE under QBRUN.  The delivered
+files again on a boot of the new HD16: the 159, the arguments, the
+90,000 calls, CHECKERS by click, F1 on ABSOLUTE; HELP and DOSSHELL with
+the mouse moving (changes 1 and 2 reach every program).  RUNTESTS: only
+RMTEST's free-space line moved (0002/6868 to 0002/684C) on the seven
+rows; -Update from a full run, BASELINE compared with a copy (those
+seven files, that line), then main 9 rows and NLS 9 rows, 0 bad.
+
+NOT TESTED.  Real hardware; a serial mouse.  A DOS program in a V86
+box with the changed driver.  PMWRITE, MPLAY, DEFRAG, SCANDISK and the
+other full-screen programs (HELP, DOSSHELL and QBASIC were looked at).
+A 17h block that 16h did not make (by Charlie's rule on bad input; the
+kernel's ratio guard was read, not run).  Windows over the new kernel.
+PM-DOS moves 2 pixels a mickey across and 1 down where MOUSE.COM 8.20
+moves 1 and 0.5, and clamps the position at a mode change where 8.20
+waits for the first move: left as they are.
+
+  DELIVERED: the build made in a copy of the tree
+(C:\Temp\pmk\qbms\tree), the rest of BIN byte for byte the same.
+BIN\PMIO.SYS 95,467, QBASIC.EXE 267,410, QBRUN.EXE 140,084;
+IMAGES\PMDOS.IMG, PMDOS2.IMG, SETUP\DISK1-3.IMG, MKIMG.CMD, PMDOSCD.ISO,
+SETUPUSB.IMG, SETUP\CD and SETUP\STAGE (QBASIC grew, so EL3C509 and
+VIRTIO moved from Setup disk 2 to disk 3).  HD16.IMG (FATREPL: PMIO.SYS,
+QBASIC.EXE, QBRUN.EXE, QBASIC.HLP, CHECKERS.BAS) and HD32.IMG
+(fat32put.pl: the same less CHECKERS.BAS; CHKDSK clean on a boot), the
+tree's and the VM's.  The VM's PMDOS.IMG and PMDOS2.IMG.  Read back by
+hash.  VM backups .bak-20261231-2155; the tree's old files in
+C:\Temp\pmk\qbms\bak.  CHECKERS.BAS is still on HD16 only.
+
+
+CHECKERS.BAS SHIPS WITH PM-DOS (2026-12-31)
+-------------------------------------------
+Charlie: "yes, bundle CHECKERS.BAS with PM-DOS".
+
+  BUILD.CMD: DISK\CHECKERS.BAS on the help disk, PMDOS2.IMG, behind
+QBRUN.EXE (about 115K free after it).  MKHD.CMD: in the root of HD16
+and HD32, behind QBRUN.EXE.  DISK\SETUP.LST: a DOS file, so Setup puts
+it in the PM-DOS directory; MKSETUP packed it (18,682) onto Setup
+disk 2, which had the room since two drivers moved to disk 3.
+
+  HELP.  DISK\HELP\21EXTERN.TXT, the QBASIC topic: the sentence that
+said CALL ABSOLUTE gives "Advanced feature unavailable" was left wrong
+by the mouse work and now says what CALL ABSOLUTE does; a "Sample
+program" paragraph and an example, qbasic /run c:\dos\checkers.
+HELP.HLP had matched its parts before; rebuilt, 348,757 bytes.
+
+TESTED.  One BUILD.CMD in a copy of the tree: BIN byte for byte as
+delivered.  The file read back off PMDOS2.IMG, and CHECKERS.BA_ listed
+on Setup disk 2.  RUNTESTS main, 9 rows, 0 bad, nothing moved.
+
+NOT TESTED.  Setup run from the new disks or the CD.  A MKHD.CMD run:
+the hard disk images were patched, not rebuilt.
+
+  DELIVERED: IMAGES\PMDOS2.IMG, SETUP\DISK1-3.IMG, MKIMG.CMD,
+PMDOSCD.ISO, SETUPUSB.IMG, SETUP\CD and SETUP\STAGE.  HELP.HLP onto
+HD16.IMG (FATREPL) and HD32.IMG (fat32put.pl), the tree's and the VM's;
+CHECKERS.BAS onto both HD32 images by PM-DOS's own COPY, in QEMU with
+the images as second and third disk, FC /B and CHKDSK clean after.  (The
+VM's HD32 had an older HELP.HLP, 345,205 bytes; it has today's now.)
+The VM's PMDOS2.IMG.  Read back by hash.  VM backups
+.bak-20261231-2303; the tree's old files in C:\Temp\pmk\qbms\bak2.
+
+
+THE MOUSE WHEEL, AND A CLIPBOARD THE KERNEL KEEPS (2027-01-01)
+--------------------------------------------------------------
+Charlie, with Vim ported (S:\CPP\PMVIM): "We also need to get the mouse
+wheel and clipboard working.  The mousewheel needs to be built into the
+integrated mouse driver so all applications can take advantage of it."
+
+THE WHEEL.  IO\MOUSE.INC.  A PS/2 mouse is asked whether it has one the
+way every driver asks: sample rates 200, 100 and 80, then its ID, and a
+mouse that answers 03h sends four bytes a packet from then on, the
+fourth the wheel (ms_ps2wheel, ms_pktlen).  A USB mouse's report has
+the byte when its endpoint gives four (USB.INC, USBHID.INC).  A serial
+mouse has no wheel.
+
+  THE CALLS are the ones DOS programs already use, the interface
+CuteMouse gave INT 33h - written from what the calls do, none of its
+code or text:
+
+    11h        AX = 574Dh: the wheel calls are here.  CX bit 0: this
+               mouse has a wheel
+    03h        BH = notches since the last 03h, signed, toward the hand
+               positive
+    05h, 06h   BX = FFFFh asks about the wheel: AH = notches, BX the
+               same as a word, CX and DX where the pointer was.  With a
+               button in BX, AH = notches as well
+    0Ch, 14h   condition 80h, the wheel turned; the handler has the
+               notches in BH
+
+  ONLY A PROGRAM THAT HAS ASKED 11h IS TOLD.  A program written before
+wheels compares BX after 03h with 1 or 2, and a BH that is suddenly not
+zero breaks it.  The asking is kept per program - a native program by
+its depth, four DOS programs by PSP, the oldest giving way to a fifth -
+through resets, until the program ends.  00h still answers two buttons
+(three for a mouse with a wheel since later the same day: THE MIDDLE
+BUTTON, below).
+
+  BEFORE WINDOWS OR RMDOS GETS THE MACHINE the mouse is reset to a plain
+three-byte one (ms_ps2plain): their drivers count three bytes to a
+packet.  After, it is asked again.
+
+  21h/F0h AL=0Bh BH=4 turns the wheel for the tests, and gives the
+machine a wheel where the emulator's mouse has none.
+
+  CMD\LIB\d32mouse.c already asked 11h, for a driver that might have a
+wheel; the kernel's now has.  PMWRITE, MPLAY and the list boxes of
+CMD\LIB read the wheel through it, with no change to any of them.
+
+THE CLIPBOARD.  DOS\CLIP.INC.  One program runs at a time and its memory
+goes when it does, so what is copied is kept by the kernel: blocks of
+the arena that are the kernel's (arena_sysalloc), taken from the top.
+Up to four formats of the same thing at once, 16 MB in each.  Format 1
+is text in the code page, each line ending CR LF, no zero at the end;
+the other numbers are Windows' where Windows has one, and a program's
+own from 8000h up.
+
+    21h/F1h AL=2Fh   a native program's (CLF_* in PMDOS.INC): ask,
+                     set (this and nothing else), put (beside the other
+                     formats), get, empty; and a count of changes
+    INT 2Fh AH=17h   a DOS program's: 1700h-1705h, 1708h and 1709h, the
+                     calls a DOS program in a window uses for Windows'
+                     clipboard.  1700h answers 0A03h.  Formats 1 and 7
+                     are both the text, and the zero a DOS program
+                     counts is put on and taken off
+
+  A COPY THAT FAILS LEAVES THE LAST ONE: the new block is taken before
+the old one is freed.  A DOS program's ES:BX with a 32-bit count is
+held to what a DOS program can address before the pages are asked
+about.
+
+  NOTHING EMPTIES IT BUT A PROGRAM.  What is copied stays until the next
+copy or a restart, and MEM counts it as used.
+
+THE SDK (S:\CPP\PMDOS-SDK): pm_clip_set(), pm_clip_put(),
+pm_clip_get(), pm_clip_size(), pm_clip_empty(), pm_clip_changes(),
+pm_clip_present(); TESTS\CLIPTEST.C; the wheel in DOC\guide.md.  New
+there since 0.73 as well: the allocator Vim needed (SRC\heap.c: free
+blocks in bins by size, neighbors joined through the block headers),
+pm_heap_*, and D32BIND /S: for a program's stack.  TOOLS\D32BIND.C here
+is the SDK's; every program BUILD.CMD binds came out byte for byte the
+same.
+
+VIM (S:\CPP\PMVIM): the wheel scrolls the window under the pointer, a
+page with Shift or Ctrl; "* and "+ are the clipboard, and :set
+clipboard=unnamed works.
+
+NOT DONE.  EDIT, HELP, DOSSHELL and QBASIC do not read the wheel (they
+do since later the same day: the next entry).  EDIT, QBASIC and PMWRITE
+keep clipboards of their own and do not use the kernel's.  No command
+shows or empties the clipboard.  The help says nothing of either.
+
+TESTS.  TOOLS\MSTEST.ASM and MS32TEST.ASM have the wheel's lines (six
+and seven).  HWPROBE prints the mouse's ID after the rates.  New:
+TOOLS\CLIPTEST.ASM (a DOS program) and CLIP32.ASM (a native one), each
+with L to leave text and C to find what the other left;
+DISK\CLIPTEST.BAT; all in BUILD.CMD, MKHD.CMD and RUNTESTS.PS1.
+
+TESTED.  In QEMU, whose PS/2 mouse has a wheel and whose monitor turns
+it: the probe (ID 03h), PMWRITE and Vim scrolling both ways, Vim with
+Shift and Ctrl, Vim's split windows; a USB mouse beside it, wheel,
+movement and a click.  MSTEST, MS32TEST and their H and C pairs, every
+line.  CLIPTEST, CLIP32 and the crossed pairs, every line.  The SDK's
+CLIPTEST, HEAPTEST, STKTEST and LIBTEST 1, 2 and 4 from all four
+compilers: END 0.  Vim: lines, characters and a block out to the
+clipboard and back by a second Vim with their kind kept; text a DOS
+program left; 16,777,216 bytes held and pasted back the same;
+16,777,280 refused with E450 and the clipboard as it was; VIMCHK leaves
+the same six blocks after 1 round and 25.  Windows 3.1 (S:\WIN31HD) on
+this kernel in QEMU: the pointer follows the mouse at Windows' own two
+pixels a mickey, and after Windows the wheel scrolls Vim again.
+RUNTESTS from a full -All -Update run: moved MSTEST, MS32TEST, HWPROBE,
+RMFIND (\TESTS 0094 to 0096 entries) and RMTEST (free 684C to 6841) on
+seven rows, CACHETST ("a write is owed" 5 to 4) on six, CLIP32 and
+CLIPTEST new on seven; BASELINE compared with a copy, those 55 files
+and those lines; then main 9 rows twice and NLS 9 rows, 0 bad.
+
+NOT TESTED.  Real hardware.  86Box.  A PS/2 mouse with no wheel: both
+emulators' mice have one.  A serial mouse beside the new code.  Windows
+for Workgroups and standard mode.  MPLAY and the list boxes with a
+wheel turned.
+
+  DELIVERED: one BUILD.CMD in a copy of the tree (C:\Temp\pmk\vw\tree),
+the rest of BIN byte for byte the same.  BIN\PMIO.SYS 96,386, PMDOS.SYS
+226,645, TESTS\MSTEST.COM, MS32TEST.EXE, HWPROBE.EXE, CLIPTEST.COM and
+CLIP32.EXE; IMAGES\PMDOS.IMG, TESTS.IMG, SETUP\DISK1.IMG, PMDOSCD.ISO,
+SETUPUSB.IMG, SETUP\CD and SETUP\STAGE.  HD16.IMG (FATREPL: the two
+kernel files, the five tests, CLIPTEST.BAT) and HD32.IMG (fat32put.pl:
+the two kernel files; its \TESTS is not brought up to date), the tree's
+and the VM's, each booted as a copy with CHKDSK clean.  The VM's
+PMDOS.IMG and TESTS.IMG.  Read back by hash.  VM backups
+.bak-20270101-0209; the tree's old files in C:\Temp\pmk\vw\bak.
+
+
+THE WHEEL IN EDIT, HELP, DOSSHELL AND QBASIC (2027-01-01)
+---------------------------------------------------------
+Charlie: "Add the wheel to EDIT, HELP, DOSSHELL and QBASIC."
+
+ONE PLACE FOR ALL FOUR.  They share the text-screen layer CMD\LIB\SCR.C
+(QBASIC too, under its own IDE_*.C), so the wheel is read there.  A new
+event, ME_WHEEL, comes as K_MOUSE does: mouse.wheel is the notches,
+away from the hand negative, and mouse.row and mouse.col the cell the
+pointer is on.  mouse_poll asks sys_mouse_wheel() after the buttons.
+Notches turned while the last ones still wait are added to those
+(queue_wheel), so a wheel spun fast fills no queue, and one event never
+says more than WHEEL_MOST (127).  WHEEL_LINES (3) is the lines a notch
+scrolls, in SCR.H for every program.
+
+  A PROGRAM ASKS FOR THE WHEEL: SCR_WHEEL in its scr_style().  PMD,
+DEFRAG and SCANDISK link the same layer and do not ask: their mouse
+code takes any event that is not a release or a drag for a press, and
+nothing there scrolls.  Not asked, the layer never calls 11h, and to
+the kernel's driver the program is one that does not know the wheel.
+
+  NOTCHES FROM BEFORE ARE DROPPED (wheel_drop) when the mouse is set up
+again and when the pointer comes back after another program had the
+screen.
+
+WHAT THE WHEEL DOES, three lines a notch, on what the pointer is over:
+
+    EDIT      the window under the pointer - the active one, with the
+              pointer on neither - as its scroll arrows move it.  The
+              help box: its text.
+    HELP      the text, as Ctrl+Up and Ctrl+Down scroll it; the frozen
+              lines stay.  The help box: its text.
+    DOSSHELL  the list under the pointer: a tree, a window's files, the
+              programs.  Nothing is chosen and the focus stays.  The
+              file viewer and the help box: their text.  Text screens
+              and graphics ones.
+    QBASIC    the window under the pointer - the program's, the second
+              one of a split, Immediate, help - or the active one.  A
+              program window scrolls through view_key, as Ctrl+Up and
+              Ctrl+Down do, so a line typed on is checked when the
+              cursor has to leave it, and the scrolling ends there.
+              Help scrolls by help_scroll().  The help box: its text.
+    dialogs   (LIB\UI.C and QBASIC's IDE_UI.C) the list under the
+              pointer, or the list with the focus, moves its bar three
+              entries.  The focus stays.  A menu takes no notice.
+
+  Every loop that reads the mouse while a button is held was read
+again: two took "not a release" for the button still down.  EDIT's
+window-size line (DLGS.C) and DOSSHELL's held_next (MAIN.C) now pass
+the wheel over.
+
+QBASIC'S PROGRAMS AND THE WHEEL (MOUSE.C).  The editor asks 11h, so to
+the driver QBASIC.EXE knows the wheel, and 03h would put notches in BH
+(05h, 06h: AH) for every BASIC program that calls INT 33h - a program
+written for two buttons would read them as buttons.  mou_int33 clears
+those until the BASIC program has called 11h itself, and turns 05h and
+06h with BX = FFFFh into a button there is not.  QBRUN.EXE has no
+editor and never asks; a program there that calls 11h gets the wheel.
+
+TEST MODE.  A key file turns the wheel with FFh FBh and a signed byte
+(the record DSCR.C already had).  The layer passes the turn to the
+kernel (21h/F0h AL=0Bh, BH=4; D32MOUSE.C's new sys_mouse_turn) and
+reads it back through INT 33h, as it does the buttons.  Where the mouse
+had no wheel, a turn of nothing comes first and 11h is asked again: the
+kernel counts only for a program it has told of a wheel.
+TOOLS\MKEDKEYS.PL and MKDSKEYS.PL: {WHEEL n}.  New scripts ED18, HL5
+and DS10, run by EDTEST.BAT, HLPTEST.BAT and DSTEST.BAT; their .KEY
+files joined TESTS.IMG and the hard disks' \TESTS.  HL4.KEY was in
+MKHD.CMD's lists and missing from BUILD.CMD's, so TESTS.IMG had
+HLPTEST.BAT without it: added.
+
+REVIEW (defect > effect > fix).
+  - The wheel event reached every program on the layer > PMD, DEFRAG
+    and SCANDISK would take a notch for a click where the pointer stood
+    > events only for a program that asks (SCR_WHEEL).
+  - LIB\UI.C's menu loop set "tracking" on any event over an item that
+    was not a release or a drag > a notch over an open menu made the
+    next release choose the item > the loop skips ME_WHEEL (IDE_UI.C
+    the same).
+  - dlg_mouse took what was not a release or a drag for a press > a
+    notch over a button armed the button, over a check box turned the
+    box > ME_WHEEL is answered first (dlg_wheel) and returns.
+  - EDIT's size line followed any event but a release > a notch put the
+    line where the pointer was > the wheel is passed over.
+  - DOSSHELL's held_next returned "let go" for any event but a drag > a
+    notch during a drag dropped the files where they were > passed over.
+  - A count added up without end in the queue > a program slow to read
+    could be handed thousands of lines to scroll in one event > kept to
+    WHEEL_MOST an event; every loop that steps a notch at a time is at
+    most 381 steps, and a list's steps are no more than its entries.
+  - The first turn injected on a machine with no wheel was not counted
+    (the kernel adds a program to its list only when there is a wheel)
+    > the first {WHEEL} of a key file would do nothing there > a turn
+    of nothing first, then 11h again (sys_mouse_turn).
+  - BH of 03h reached BASIC programs once the editor had asked > wrong
+    buttons in a two-button program > cleared until the program asks.
+No memory is allocated by any of this.
+
+TESTS (QEMU, the kernel's PS/2 driver).  The three batches on the new
+build: ED18 - six lines down, three back, the top and no further; two
+windows, each alone; the help box; the Open dialog's list.  HL5 - top
+9, 6, 3 under three frozen lines.  DS10 - All Files six down, three
+back, the top; a tree and a program list too short to move; help.
+Every other screen of EDTEST, HLPTEST, DSTEST and PMDTEST compared with
+the same batches on the build before: the same but for the time, the
+free space and the rig's AUTOEXEC.BAT.  EDIT /H (50 lines) with ED18's
+keys.  With the emulated mouse's own wheel: QBASIC's program window,
+its help window, a line with an error typed and scrolled away from (one
+box, and the scrolling ends), CHECKERS.BAS run with the wheel turned
+(nothing moves; back in the editor the turns are gone and the next one
+scrolls), DOSSHELL /G:M1 (640x480) in the file list and the viewer,
+HELP on the FAT32 disk; SCANDISK and DEFRAG with the wheel turned:
+nothing.  A key file for QBASIC (not kept): the program window, help,
+the program window under help, the SUBs list, the menu bar.
+RUNTESTS from a full -Update run: RMTEST (free 6841 to 683A) on seven
+rows and CACHETST ("a write is owed" 4 to 5) on six moved, with four
+more files on TESTS.IMG; those 13 files compared with a copy; then main
+9 rows and NLS, 0 bad.
+
+NOT TESTED.  Real hardware.  86Box.  A USB mouse's wheel in these four.
+A mouse with no wheel in them (QEMU's has one): the layer then reads
+zero.  A BASIC program that calls 11h itself.  DOSSHELL's tree and
+program list with more lines than their windows.
+
+NOT DONE.  The help files say nothing of the wheel: HELP.HLP and
+QBASIC.HLP are Charlie's words.  PMD, DEFRAG and SCANDISK have nothing
+the wheel scrolls but PMD's report boxes, which could ask for it.
+Shift or Ctrl with the wheel does nothing more.
+
+  DELIVERED: one BUILD.CMD in a copy of the tree (C:\Temp\pmk\vw\tree),
+the rest of BIN byte for byte the same.  BIN\EDIT.EXE 68,456, HELP.EXE
+43,377, DOSSHELL.EXE 108,075, QBASIC.EXE 268,810, QBRUN.EXE 140,228;
+PMD.EXE, DEFRAG.EXE and SCANDISK.EXE (the layer grew; they do as
+before); MPLAY.EXE and PMWRITE.EXE (D32MOUSE.C's 11h moved into a
+function of its own: 8 and 4 bytes).  IMAGES\PMDOS.IMG, PMDOS2.IMG,
+PMDOS3.IMG, TESTS.IMG, SETUP\DISK1-3.IMG, PMDOSCD.ISO, SETUPUSB.IMG,
+SETUP\CD and SETUP\STAGE.  HD16.IMG (FATREPL: the ten programs, the
+three batches, ED18.KEY, HL5.KEY, DS10.KEY) and HD32.IMG (fat32put.pl:
+the ten programs), the tree's and the VM's, each booted as a copy with
+CHKDSK clean.  The VM's PMDOS.IMG, PMDOS2.IMG, PMDOS3.IMG and
+TESTS.IMG.  13 BASELINE files.  Read back by hash.  VM backups
+.bak-20270101-0255; the tree's old files in C:\Temp\pmk\vw\bak2.
+
+
+THE MIDDLE BUTTON: THREE BUTTONS FROM 00h FOR A MOUSE WITH A WHEEL (2027-01-01)
+-------------------------------------------------------------------------------
+Charlie: "Most mice with a mousewheel can use the wheel to "click" as a
+third mouse button.  Is that something that can be implemented?" and,
+asked what a middle click should do in PM-DOS's own programs: "The
+middle button should be left up to the application."
+
+MOST OF IT WAS THERE.  Pressed down, a wheel is the mouse's middle
+button and arrives as one: bit 2 of a PS/2 packet's first byte, bit 2
+of a USB report's.  ms_motion has been given all three bits from the
+start, so 03h had the button in bit 2 of BX, 05h and 06h counted it as
+button 2, and a 0Ch handler was called with conditions 20h and 40h.
+
+WHAT WAS WRONG WAS THE COUNT.  00h and 21h answered BX = 2 for every
+PS/2 mouse, and a program that believes the count never looks at a
+third button.  ms_buttons (IO\MOUSE.INC) is now what both answer with:
+
+    3   a PS/2 mouse that answered the wheel knock with ID 03h (MSW_PS2)
+    3   a USB mouse, plugged in at any time (ms_usbmouse): its report
+        has a bit for each of three.  Before, a USB mouse said 3 only
+        when it was the machine's first mouse (USB.INC set ms_nbtn)
+    2   a PS/2 mouse without a wheel: it has no way of saying how many
+        buttons it has.  A third is reported all the same
+    ms_nbtn   a serial mouse: 2, or 3 for one that said so on waking
+
+MSW_TEST is not counted.  A wheel that a test turned (IOS_MSINJECT
+BH=4) is not a mouse, and the count would otherwise depend on which
+test had run earlier in the same boot.
+
+NOTHING IN PM-DOS GIVES THE BUTTON A MEANING.  The driver reports it
+and no more.  PM-DOS's own programs do what they did: LIB\SCR.C reads
+the left button alone, LIB\DSCR.C the left and the right.  Vim
+(S:\CPP\PMVIM) already took a middle click for a paste, and does.
+
+TESTS.  MSTEST.COM and MS32TEST.EXE read what the mouse answered at
+boot from the probe log (21h/F1h AL=15h: PLM_HW, PLM_WHEEL) and expect
+3 from 00h and 21h for ID 03h, 2 otherwise - not from 11h, which says
+"a wheel" once a test has turned one.  MSTEST has a new line, "the
+middle button: 03h bit 2, conditions 20h and 40h": the button down,
+the left one pressed with it, the middle one let go with the left
+still down.
+
+REVIEW (defect > effect > fix):
+
+  1. MSTEST's and MS32TEST's EXPECT loaded "got" into AX and then
+     "want" into BX > seven checks written "mov ax,<want>" then
+     "EXPECT <got>,ax" compared AX with itself and could not fail:
+     the handler's DS and CS, the ES of 14h and of 19h, ESP after a
+     handler, a cell of the screen, the position after 20h > both
+     values now go by way of the stack.  Six of the seven pass as
+     real checks.
+  2. The seventh, now real, failed: MSTEST "1Fh/20h disable and enable"
+     got 0160h, wanted 0150h > the TEST was wrong, not the driver: its
+     00h put the doubling threshold back to 64, and 16 mickeys inside
+     one clock tick are over it, so the pointer moved 32 > 13h with
+     7FFFh after the reset, as the other sections have.
+  3. ms_buttons with MSW_TEST counted (the first draft) > 00h would say
+     2 or 3 on the same machine by whether a wheel test had run since
+     boot > hardware flags only.
+
+CHECKED.  DOSBox-X's mouse has a wheel (HWPROBE: wheel 03): RUNTESTS
+full -Update, 14 baselines moved (MSTEST.OUT and MS32TEST.OUT on seven
+rows: the reset line's words and the new line), compared with a copy;
+plain main 9 rows and NLS, 0 bad.  One row with DOSBox-X's
+auxdevice=2button (a copy of DBXRUN.PS1, not kept): HWPROBE says wheel
+00, which is the one file that differed, and both mouse tests pass
+with 2.  QEMU, whose PS/2 mouse answers 03h: MSTEST and MS32TEST 0
+FAILED; a scratch BTN.COM with the emulated mouse's own middle button
+held (monitor: mouse_button 4): 00h BX = 3, 03h BX = 4, 05h button 2
+one press; with the left button as well, 5; let go, 0.  Vim with
+mouse=a: "*yy, a middle click, and the line is pasted.
+
+NOT TESTED.  Real hardware.  86Box.  A USB mouse's middle button.  A
+three-button serial mouse.
+
+NOT DONE.  PM-DOS's own programs do nothing with the button, as asked.
+HD32.IMG's \TESTS still has the old MSTEST.COM and MS32TEST.EXE
+(fat32put.pl writes the root).  The SDK's guide (DOC\GUIDE.MD) says
+what the button is and that 00h answers 3; its PACKAGE zip is not made
+again.
+
+  DELIVERED: one BUILD.CMD in a copy of the tree (C:\Temp\pmk\vw\tree),
+the rest of BIN byte for byte the same.  BIN\PMIO.SYS 96,414;
+BIN\TESTS\MSTEST.COM 7,787 and MS32TEST.EXE 5,027.  IMAGES\PMDOS.IMG,
+TESTS.IMG, SETUP\DISK1.IMG, PMDOSCD.ISO, SETUPUSB.IMG, SETUP\CD and
+SETUP\STAGE (PMIO.SYS, SETUP.INF).  HD16.IMG (FATREPL: PMIO.SYS, the
+two tests) and HD32.IMG (fat32put.pl: PMIO.SYS), the tree's and the
+VM's, each booted as a copy with CHKDSK clean.  The VM's PMDOS.IMG,
+PMDOS2.IMG, PMDOS3.IMG and TESTS.IMG.  14 BASELINE files.  Read back
+by hash.  VM backups .bak-20270101-1225; the tree's old files in
+C:\Temp\pmk\vw\bak3.
+
+
+CERULEAN: A WEB BROWSER (2027-01-01)
+------------------------------------
+Charlie: "I would like to revisit the idea of a web browser for PM-DOS.
+We can go with our own implementation but I'd like it to support modern
+standards like TLS 1.2/1.3, CSS, etc.  Target test site is vogons.org.
+The name of the browser will be Cerulean.  It should cache pages and
+images and store them in %TEMP%\NETCACHE.  These files should be
+excluded from the delete protection (not get stored in the recycle
+bin).  The application should support multiple resolutions, preferrably
+switchable during runtime with auto-resizing.  The executable should
+accept a website as a parameter which automatically opens the specified
+site.  The interface should be modeled after Internet Explorer 4." and
+"One difference from IE4 is that I'd like Cerulean to support browser
+tabs like modern Chrome/Edge."
+
+  WHAT IT IS.  CMD\CERULEAN, CERULEAN.EXE, a native D32 program of
+290,641 bytes: no C library, no floating point, all of it written here
+(30,000 lines).  HTML.C makes the tree; CSSPARSE.C, CSSPROP.C, CSSSEL.C
+and STYLE.C the styles (selectors, the cascade, custom properties,
+calc(), media queries, @import, @font-face); BOXTREE.C, LAYOUT.C,
+INLINE.C, TABLE.C and FLEX.C the boxes (blocks, inlines, floats,
+positioned boxes, tables, flex); PAINT.C draws.  FONT.C draws TrueType
+outlines, a page's own faces through WOFF.C (WOFF 1), with PMWRITE's
+built-in face for the rest.  IMAGE.C and JPEG.C read PNG, GIF, BMP and
+JPEG (baseline and progressive), dithered on a 256-color screen.
+FETCH.C is HTTP/1.1 (keep-alive, chunked, gzip and deflate, redirects,
+cookies in COOKIE.C, GET and POST) over TCPIP.SYS's sockets; https is
+the stack's own TLS 1.3/1.2 (SOCK_TLS), checked against CACERT.BND.
+FORMS.C is forms: text, password, check boxes, radio buttons, select,
+textarea, hidden, submit and reset, sent urlencoded or multipart.
+  THE SCREEN.  Internet Explorer 4's, in CMD\LIB's DSCR/DGFX/DUI: menu
+bar (File, View, Go, Favorites, Help), a toolbar of pictures with words
+under (Back, Forward, Stop, Refresh, Home, New Tab, Favorites, Full
+Screen), the address line, a status bar - and between the address line
+and the page a strip of tabs, up to 8, each with its own history of 40
+pages.  640x480, 800x600, 1024x768 and 1280x1024, chosen by /G:width or
+View > Screen while it runs; the page is laid out again for the new
+width.  CERULEAN address opens the address; with none, the home page.
+  THE CACHE.  %TEMP%\NETCACHE\Cnnnnnnn.TMP and INDEX.TMP, 20 MB unless
+View > Options says otherwise, oldest out first.  Every delete there is
+sys_delete_nokeep (21h/F119h), so nothing of the cache goes to the
+delete protection.  CERULEAN.INI, .FAV and .CKY are beside the program;
+each is written as NAME.$$$ and then takes the old file's place
+(FILEPUT.C), the old copy deleted the same way.
+
+  DECISIONS OF MINE (his to change).  An address typed without a scheme
+is http://.  User-Agent "Mozilla/5.0 (compatible; Cerulean/1.0;
+PM-DOS)".  No scripts are run.  A web page cannot load file: addresses,
+and a redirect goes only to http or https.  A cookie's Domain= is
+ignored (the cookie stays with its host) for a numbered host and for a
+two-label domain of the "co.uk" shape: there is no public suffix list,
+and borrowing Mozilla's needs his word.  The status bar says Secure
+only when TCPIP.SYS had certificates to check against, else Not
+checked.  TCPIP.SYS is not changed: its TLS pool (320K) holds one
+session, so the parts of an https page come one after another.
+  LIMITS.  Nesting 100 elements deep (what is inside the 100th makes
+no boxes and is not shown); 64 table columns; 400 fonts; 300 cookies,
+50 a domain; a form field 64K; an address 1,023 characters; 60
+favorites.
+
+  REVIEW (defect > effect > fix).  Five readings of the whole program
+and the fixes, each tested with ordinary pages that reach the limit:
+  An empty typed address was copied into a block sized before the
+"about:blank" it became > four bytes past the end of a heap block > the
+length is taken after the substitution.
+  INDEX.TMP with a zero byte in a line > the reader never moved on, and
+Cerulean hung at start > the position always advances; an entry with a
+file number, size or name no cache file can have is dropped.
+  The 41st page of a tab moved the list but not the place in it > Back
+went two pages > the place moves with the list.
+  A tab loading behind the current one wrote its address into the
+address line > what was being typed was lost > only the current tab
+writes there, and never over a half-typed address.
+  A favorite whose address or name was longer than the reader's line >
+read back as two broken favorites > refused when added ("The address is
+too long to keep as a favorite."), names cut at a whole character.
+  Settings, favorites, cookies, the index and Save As were written over
+the old file with no write checked > a full disk left a cut file and no
+old one > FILEPUT.C: checked writes, a temporary name, then the swap.
+  A glyph made of parts that name each other > the stack ran out >
+64 parts a glyph.  A face's metrics past 32,767 > wrapped negative >
+held.  Memory given back while a glyph was being made > the glyph's
+record freed under it > not while one is being made.
+  A GIF or BMP claiming a picture far bigger than the file could hold >
+megabytes asked for by a few bytes > refused when the file has less
+than 1/16 (GIF frame: 1/64) of what it claims.  A JPEG of endless scans
+> 100 scans.
+  <title> holding an element first > a NULL read > checked.  The table
+of names was fixed at 4,096 and never given back > a page with more
+lost the later ones, and the names of every page ever opened stayed >
+the table doubles to 65,535, and is given back when the last page
+closes.  calc() and sizes
+summed past the range > wrapped > sums saturate.
+  Flex boxes inside flex boxes laid out twice each > the time doubled
+with every level > a budget of layouts a page.  A dotted
+border with a step of 0 > endless loop > refused; only the part on the
+screen is walked.  Boxes 400 deep > the 256K stack > 100 deep.
+Numbering <li> counted from the list's start each time > the time grew
+as the square of the list > the last number is remembered.
+  Two faces of a family tied for a bold request > which was used
+depended on the order the fonts arrived, so a page from the cache
+looked different from the same page fetched > every part of the rank
+outweighs the parts after it.
+  ".." in a page on a disk climbed out of the drive ("file:///img/x") >
+the file was not found > ".." stops at the drive's root; "/x" and
+"D:\x" on such a page are taken by drive.
+  A 1xx answer or a trailer without end > the fetch never finished >
+8 interim answers, the head's limit for a trailer.
+  NOT FIXED, known: a PNG cut short shows nothing of what came;
+:nth-child and "~" on a very long run of siblings, and floats in their
+thousands, are slow (no damage); a table past 64 columns piles the rest
+into the 64th.
+
+  CHECKED.  QEMU (headless, RTL8139, TCPIP.SYS, CACERT.BND), Pentium II,
+64 MB: https://www.vogons.org/ - the page, its 320K style sheet, its
+eight WOFF faces and the icon face over TLS, "Secure", the second visit
+from the cache with the same picture; links, Shift+click into a tab,
+the menus, Back and Forward, View > Screen.  Forms posted to a local
+server (urlencoded and multipart).  8 tabs, the 9th refused; all
+closed, then a page (the name table given back and made again); 43
+pages in a tab and Back 45 times stops at the 3rd; an address of 1,100
+typed characters is held to 1,023 and fetched; Ctrl+D on it refused.
+Ctrl+D, Ctrl+S (the saved file equal to the served page), CERULEAN.INI.
+A page on C: with pictures named four ways.  A page 400 boxes, 120
+tables and 150 lists deep, reloaded.  The engine as a Windows console
+program (MKHOST.CMD, CERHOST.EXE): the heap after every page and form
+run equal to the heap before.  BUILD.CMD's section built in a copy:
+byte for byte MKCER.CMD's.
+  NOT TESTED.  Real hardware.  86Box.  Other sites than vogons.org
+beyond their first pages.  A real post to a forum (nothing was posted
+to vogons.org).
+  NOT DONE.  JavaScript.  WOFF2 (brotli).  Animated GIFs (first frame).
+position: fixed scrolls with the page; overflow: auto does not scroll;
+grid is laid out as blocks; :hover; a hand pointer over links; file
+upload; several choices in one select; pasting from the clipboard.  A
+page reached by POST is fetched again with GET when gone back to.
+Setup's description of Networking (CMD\SETUP\TEXT.C) does not name
+Cerulean; SETUP.EXE is not built again.  RUNTESTS baselines are not
+recorded again (a new file in the root moves the free clusters RMTEST
+prints).  MULTI.IMG, HDBIG.IMG and the release zip are as they were.
+
+  DELIVERED.  BIN\CERULEAN.EXE 290,641.  BUILD.CMD (its section, the
+clean list, the D32BIND list), MKHD.CMD (both disks, behind WGET.EXE),
+DISK\SETUP.LST (Networking, L).  HELP: topic CERULEAN in 20EXTERN.TXT,
+HELP.HLP 352,700 (401 topics).  IMAGES\PMDOS2.IMG (BUILD's MKDISK line;
+the old image first made again byte for byte from BIN), the Setup set
+(MKSETUP dry run first: CERULEAN.EX_, HELP.HL_ and SETUP.INF the only
+staged files that moved; still 3 disks), HD16.IMG (FATREPL) and
+HD32.IMG (a new fat32add.pl for the new file, fat32put.pl for HELP.HLP;
+every other file's MD5 unchanged), the tree's and the VM's, each
+booted as a copy with CHKDSK clean.  The VM's PMDOS2.IMG.  VM backups
+.bak-20270101-1654; the tree's old images in C:\Temp\cer\bak.
+
+
+CERULEAN: PARALLEL HTTPS, THE MIDDLE BUTTON, THREE LIMITS (2027-01-01)
+----------------------------------------------------------------------
+Charlie: "raise the TLS pool so https parts load in parallel, fix the
+3 known issues.  We should add that a middle button click on a link
+opens that link in a new tab, and middle clicking on a tab closes it
+without prompting."
+
+  TCPIP.SYS: THE TLS HEAP HOLDS FOUR CONNECTIONS.  TLS_POOL is 920K
+(TCPIP.C: TLS_FIRST, the old 320K, and TLS_EACH 200K for each of three
+more).  tlsrt_init gives up a connection at a time when the arena is
+short (TLSRT.C), tls_most is how many the heap that was got holds, and
+tls_begin answers NET_TLSFAIL to one more than that, before anything is
+taken from the heap, so a program learns the number and not a
+half-made connection.  MEM /D: TCPIP 458,752 bytes before, 1,073,152
+now.
+
+  FOUND BY IT, AND THE REAL FIX: THE TICK DID THE HANDSHAKE'S
+ARITHMETIC.  With the heap raised, four connections were slower than
+one: vogons.org's first page (ten parts) 1.4 s on one, 6.0 s on four
+(QEMU, packets timed by the host: -object filter-dump).  nd_tick ran
+pump(), pump() ran tls_service(), and a tick runs with interrupts off:
+while a handshake was worked out there no card interrupt was served.
+One connection never has more than its 4K window on the way; three
+handshakes' answers at once were more than an RTL8139's 8K ring, the
+ring overflowed (the card's driver then starts the ring afresh), and
+each connection waited 1.5 s and then 3.3 s for the server to send
+again.  The guest's clock lost its ticks the same way.  pump( arith ):
+the tick takes frames in and runs the timers, and TLS moves only in a
+program's call (interrupts on, the card's driver emptying the card
+into its queue) and in SOCK_PUMP, the WfW bridge's step, as before.
+After: four connections at once, no frame sent twice, 1.3 s.
+
+  CERULEAN: ANOTHER SECURE CONNECTION ONLY WHEN IT IS LIKELY TO PAY
+(FETCH.C, secure_cost).  Agreeing one is arithmetic, and it buys
+waiting time only.  At about a 486's pace (QEMU -icount shift=5) the
+same page took 20.7 s on one connection and 22.6 s on three.  So the
+time the last secure connection took to be ready, the time an answer
+takes, and the time spent with nothing to do but wait are kept, and a
+waiting fetch gets a connection of its own when the wait has been as
+long as agreeing one takes AND the site's connections would need more
+than twice that for the fetches in the line.  Measured with it: the
+vogons page 1.5 s at full speed and 20.75 s at the 486's pace, one
+connection both times, as before the change; a page of twelve parts
+that each come a second late (a local page, the parts from a public
+delay service) 13.1 s before and 5.4 s now, on four connections.  Plain
+http is as it was: four to a site at once.
+  CELOG's lines begin with the seconds since the program started.
+
+  THE MIDDLE BUTTON.  CMD\LIB\DISP.H: ME_MIDDLE, MBTN_MIDDLE; DSCR.C
+tells of a press of the middle button as ME_MIDDLE - a kind of its own,
+so no menu or dialog takes it for a press of the left - only in a
+program whose SYS.H defines DISP_MIDDLE.  Cerulean's does; PMWRITE and
+MPLAY are byte for byte what they were (built in a copy from the old
+and from the new DISP.H, DSCR.C, FLATE.C: PMWRITE.EXE, MPLAY.EXE and
+MOUNT.EXE equal).  On a link: the link's page in a new tab behind the
+one shown, as Shift+click.  On a tab: the tab closed, nothing asked;
+the last tab closed leaves an empty one, as Ctrl+W.  Elsewhere:
+nothing.  TOOLS\MKPWKEYS.PL: {MCLICK r,c} {PMCLICK x,y}.
+  Besides: the status bar kept a link's address after the pointer had
+gone up to the bars (page_unhover).
+
+  THE THREE LIMITS.
+  A PNG CUT SHORT SHOWS WHAT CAME (IMAGE.C; zlib_inflate_part in
+PMWRITE\FLATE.C, which nothing else calls).  The rows that came, the
+rest clear; of an interlaced one every pixel that came fills its
+square, so the picture is whole and coarse.  Nothing but the header:
+the alt text, as before.
+  A TABLE HAS AS MANY COLUMNS AS IT HAS (TABLE.C): the lists grow, to
+COLS_MOST 10,000; a colspan to 1,000.  It was 64, the rest piled into
+the last.  300 columns with spans across and down: every cell where it
+belongs.
+  A LONG RUN OF SIBLINGS IS WALKED ONCE (CSSSEL.C, SEEN): nth-of-type,
+nth-last-child, "nth-child( n of s )" and "a ~ b" go on from what the
+sibling before was told.  20,000 list items under ten such rules:
+54,008 matches, the number worked out by hand; 3 ms a pass on the host.
+  FLOATS ARE FILED BY WHERE THEY ARE (LAYOUT.C, LAYINT.H): bands of 256
+pixels, a list of the tall ones, the lowest bottoms kept.  6,000
+floats: laid out in under 50 ms on the host, the last one where the
+count puts it; 400 beside a float 30,000 pixels high the same.
+
+  TESTED.  Host (CERHOST): the saved vogons page from the cache and
+fresh, the deep page, t1-t5, the 640 and 800 renders - every picture
+equal to the one from before; TEST.HTML differs in one place, its
+inline PNG, which was damaged all along and now shows the rows it has
+in place of its alt text.  Heap before = after on every page.  QEMU,
+headless: middle clicks by key file and by the emulated PS/2 mouse's
+own middle button (monitor, mouse_button 4) on links, tabs, bars and
+an open menu; the limits script of the first delivery (same pictures,
+same fetches); the cut pictures, the 300 columns, the 20,000 siblings
+and the 6,000 floats in CERULEAN.EXE itself; vogons.org over TLS,
+"Secure", from the cache on the second visit; WGET of an https file on
+the new TCPIP.SYS.
+  NOT TESTED.  Real hardware.  86Box.  A card other than the RTL8139.
+TCPIP.SYS under Windows (the bridge's path is not changed).  A machine
+too short of memory for 920K (the fallback is read, not run).
+  NOT DONE.  The RTL8139 driver still throws away a full ring's frames
+when the ring overflows, and the card drivers' queue is 16 frames:
+neither is reached now, and both are left as they were.  RUNTESTS
+baselines are not recorded again.
+
+  DELIVERED.  BIN\TCPIP.SYS 82,932 (was 82,772), BIN\CERULEAN.EXE
+293,189.  HELP: CERULEAN (Tabs, Secure pages) in 20EXTERN.TXT and
+TCPIP.SYS (HTTPS certificates) in 21EXTERN.TXT; HELP.HLP 353,052 (the
+old one first made again byte for byte from the text before).
+IMAGES\PMDOS2.IMG (BUILD's MKDISK line; the old image first made again
+byte for byte), the Setup set (dry run first: CERULEAN.EX_, HELP.HL_,
+TCPIP.SY_ and SETUP.INF the only staged files that moved; still 3
+disks), HD16.IMG (FATREPL) and HD32.IMG (fat32put.pl; every other
+file's MD5 unchanged), the tree's and the VM's, each booted as a copy
+with CHKDSK clean.  The VM's PMDOS2.IMG.  VM backups .bak-20270101-1827;
+the tree's old images in C:\Temp\cer\bak2.
+
+
+PLAN: THREADS, ISOLATION, ADDRESS SPACES AND A SWAP FILE (2027-01-01)
+---------------------------------------------------------------------
+Charlie (2026-12-29, after v0.73): "I think instead of being
+pre-emptive multitasking, I think just adding multithreading would be
+sufficient for now, but I'd still want virtual memory and memory
+isolation for security."  On 2026-12-31: "Both separate address space
+and a swap file."  On 2027-01-01: "Let's add it to notes.  We'll be
+working on this soon."
+
+NOTHING IS BUILT.  This is the plan and the decisions Charlie made on
+it.  The first plan (2026-11-26) was full preemptive multitasking:
+several sessions and several DOS boxes, each with its own devices,
+screen and focus.  It was set aside because those parts were most of
+its size (25-35K lines by estimate) and the likeliest to break DOS
+programs.  This plan is a guessed 10-18K lines.  A scheduler, a kernel
+stack per thread, a kernel lock and waits that sleep are also the
+first stage of the bigger plan, so this one does not rule it out.
+
+THIS REVERSES v0.18.  v0.18 dropped the swap file, and v0.19 took
+PAGING= and SWAPFILESIZE= out of CONFIG.SYS (both above).  The reason
+was that "linear IS physical" lets a bus-master driver put its own
+addresses in a PRD table with no pinning problem.  That stays true of
+the kernel's memory, which stays identity-mapped.  A program's memory
+stops being so, and step 3 pays for it: one translation routine in
+front of every driver that is handed a program's buffer.  v0.19's rule
+on statements still holds: SWAPFILE= is parsed in the release that acts
+on it, not before.
+
+FOUR STEPS, each able to ship alone, in this order.  Isolation is first
+because it is the smallest, and because a race between threads then
+ends as a fault that names the program instead of a kernel written
+over.
+
+STEP 1: ISOLATION.
+  - The kernel's pages become supervisor-only.  Today every page is
+    user-accessible, and a DPMI client may build a base-0, 4GB
+    descriptor; only pg_protect's read-only pages stand in its way.
+    The first megabyte (the box runs at CPL 3) and a DPMI client's own
+    blocks stay user.
+  - A port policy for ring 3.  A native program runs at IOPL 0 and its
+    IN and OUT are emulated (pm3_fault, IO\VM86.INC), but vio_in and
+    vio_out send every port except the 8042, 92h, the PICs, the PIT
+    and the 8237s on to the hardware.  So a program can reach PCI
+    configuration space or a bus master, and a bus master writes
+    anywhere, whatever the page tables say.  The ports of the devices
+    the kernel drives are refused to native programs and DPMI clients:
+    PCI configuration, bus-master and disk controllers, network cards,
+    USB.
+  - Native programs are already held in their slot by their selectors
+    (r3_setdesc), and the kernel checks the pointers they hand it.  But
+    r3_flat checks where a buffer starts, and where it ends is checked
+    only by the calls that use r3_inslot.  Page protection makes that
+    the same for every call.
+  - An inventory comes first: anything that reads kernel memory
+    directly, rather than through an F1h call, has to be found before
+    the pages go supervisor-only.
+  - WHAT IT CANNOT DO: stop a hostile DOS program in the box.  A DOS
+    program needs the hardware and has the ports.  Isolation protects
+    the kernel and native programs from native programs, from DPMI
+    clients, and from a DOS program's stray writes above the first
+    megabyte.
+
+STEP 2: THREADS, inside a native program.
+  - One thread in the kernel at a time, under a kernel lock.  A call's
+    working state is in globals (INT21.INC) and the kernel is not
+    re-entrant; this does not change that.
+  - WAITS SLEEP AND GIVE THE KERNEL UP: the key waits (dos_idle and
+    kb_getchar, STI and HLT today), the network's polling, the CTTY
+    serial read and the waits on the tick.  If a thread waiting for a
+    key kept the kernel, a second thread could not read a file until
+    the key came, and threads would buy nothing.  The wait is done at
+    the start of the call, before anything shared is touched, and the
+    call starts again when the thread wakes, so the globals need not
+    become per thread.  Disk I/O stays polled in the first version:
+    threads do not overlap a transfer.
+  - Per thread: a kernel stack (there is one now, R3_KSTACK), with TSS
+    ESP0 written at each switch, and the FPU's state, X87EMU's too.
+  - The tick switches threads only when it interrupted ring 3;
+    otherwise the switch waits for the way out of the kernel.  18.2 Hz
+    to start: a thread that a key wakes is switched to on the way out
+    of IRQ 1, so keys are not 55 ms late.  A faster tick can come
+    later.  No DOS program runs while a native program is current, so
+    the kernel could own the PIT for just that time.
+  - Rules with the rest of DOS: while a program's child runs, the
+    program's other threads stop.  None run during a real-mode BIOS
+    call (rm_int) or under Windows (the park).  4Ch from any thread
+    ends the program.  Ctrl-C goes to the main thread, and a critical
+    error to the thread that made the call.
+  - 21h/F2h: create, exit, wait for a thread, sleep, yield, and one
+    wait-on-address call that the runtime builds mutexes and events
+    from.
+  - PMDOS-SDK: heap and stdio locks and a per-thread errno, in all four
+    libraries (Watcom, GCC, Clang, DJGPP), and an FS selector per
+    thread pointing at a thread block.  FS is null in a native program
+    now.
+  - Thread records come from the arena.  KBSS has next to no room.
+
+STEP 3: SEPARATE ADDRESS SPACES.
+  - A program's slot is made of any free pages instead of one block of
+    the arena, so slot_grow stops failing on a fragmented arena.
+    (v0.18 saw the same idea from the other side: one slot address
+    mapped to a different frame per nesting level.)
+  - ONE TRANSLATION ROUTINE: vd_phys (IO\VDS.INC), widened to turn any
+    linear range into physical runs.  Every bus-master driver that can
+    be handed a program's buffer calls it; ATA, AHCI, USB and the
+    network cards put linear addresses on the bus today.  A bounce
+    buffer takes what does not fit the driver's table.
+
+STEP 4: THE SWAP FILE.
+  - CONFIG.SYS: SWAPFILE=C:\PMDOS.SWP,8192,65536 gives the file, the
+    minimum and the maximum, in KB.  SWAPFILE=OFF turns swap off.
+  - WITH NO SWAPFILE LINE, SWAP IS ON.  The minimum is the machine's
+    RAM and the maximum 2.5 times RAM.  The file goes on the boot drive
+    if that is a local hard disk, otherwise on the first local hard
+    disk; with neither, swap is off.  If the drive has less free space
+    than the minimum, swap is off and one line says so at boot; no
+    smaller file is made.
+  - IT GROWS AND SHRINKS, as later versions of Windows do, in 4MB
+    chunks.  The minimum rounds up to a whole chunk and the maximum
+    rounds down, never below the minimum.  The file shrinks only when
+    at least two whole chunks at its end are free, so a program working
+    at a chunk's edge does not make it grow and shrink by turns.  Pages
+    go in the lowest free places, so the end empties first.  At boot
+    the file is made, or cut back to the minimum; nothing in it is kept
+    from the last session.
+  - IT IS NOT CONTIGUOUS.  The kernel keeps the file's sector runs (an
+    extent map, filled in as the file grows) and reads and writes those
+    sectors itself, past the FAT and past the cache.  When the file
+    grows, the cache drops whatever it holds for the new sectors;
+    otherwise a write the cache still owes to a deleted file's cluster
+    would land on a swapped page.
+  - IT GROWS WHEN MEMORY IS PROMISED, NEVER IN A PAGE FAULT.  A fault
+    can come while the file system is in the middle of a call, and the
+    file system is not re-entrant.  So EXEC, slot_grow and 48h/4Ah grow
+    the file when a promise needs it, and a promise the maximum or the
+    disk cannot keep is "insufficient memory" then, not a fault later.
+  - r3_xlat, which every pointer a program hands the kernel goes
+    through, brings the buffer in and pins it before the kernel touches
+    it.  What the kernel writes directly is never swapped: the PSP, the
+    environment, and the program's stack where the kernel calls one of
+    its handlers.  The debugger API and the FCB calls are on the same
+    list to check.  A page fault takes the kernel lock as a call does.
+  - Pages go out by a clock, on the CPU's accessed and dirty bits, and
+    a clean page is not written.  A 386 has no INVLPG: one CR3 load per
+    batch.
+  - NEVER SWAPPED: the kernel, the 32-bit drivers, the arena, the first
+    megabyte, a native program that hooks a hardware interrupt or 1Ch,
+    and DPMI memory.  Charlie: "I'm ok with DPMI memory staying
+    unswappable in the first version."  A client's interrupt handler
+    often touches memory it never locked with 0600h, and a fault in an
+    interrupt cannot go to the disk.
+  - UNMOVABLE.  The file is System and Hidden, so DEFRAG leaves it in
+    place (DEFRAG never moves a System file).  The kernel reaches it
+    through the extent map and not through a handle, so F1h AL=2Eh
+    does not count it and DEFRAG does not refuse the drive because of
+    it.
+  - HELD STILL.  DEFRAG keeps the whole FAT in memory, and if the file
+    grew under it DEFRAG's copy would be wrong.  A new F1h call holds
+    the file's size while DEFRAG or a SCANDISK repair works on its
+    drive, and a promise that would need the file to grow there fails.
+  - OFF AND ON.  Charlie: "Could FSCONV delete the swapfile temporarily
+    while it converts, then the swapfile gets re-created on boot?"
+    Yes, with a pair of F1h calls.  Off brings every swapped page back
+    into RAM and deletes the file through the file system, which is
+    safe because it is an ordinary call.  Off fails if the pages do not
+    fit, and FSCONV then refuses, as it does for open files.  On makes
+    the file again at once: FSCONV ends with sys_reset_drive and no
+    reboot, so the file need not wait for the next boot.  If the
+    conversion fails, On is tried anyway; a drive that cannot hold the
+    file leaves swap off until the next boot.  FORMAT and FDISK use the
+    same pair before they wipe the swap drive.  SCANDISK must not
+    repair the file.
+  - MEM, DPMI 0500h and 48h with BX=FFFFh report the totals with swap
+    counted.
+  - WINDOWS.  Paging is off under the park, so swapped pages stay where
+    they are.  But a Windows program's file calls go to RMDOS, which
+    may not honor the kernel's sharing (to be checked), so on the way
+    back the kernel compares the file's clusters with the extent map
+    before it trusts a swapped page.  Perhaps later: swap the native
+    parent out before Windows starts, to give Windows the memory.
+
+OPEN.  Nothing Charlie has to decide before step 1.  The wording of
+messages, the F1h and F2h call numbers and the names are settled when
+the code is written.

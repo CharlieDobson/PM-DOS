@@ -505,37 +505,35 @@ urt_out:
         ret
 
 ;=====================================================================
-; usbhid_mouse - EBX -> the mouse, usbhid_rep = its report: buttons,
-;                X and Y as signed bytes, perhaps a wheel.  Into
-;                ms_ps2byte as the three bytes of a PS/2 packet, which
-;                is the same information in the other order of sign.
+; usbhid_mouse - EBX -> the mouse, usbhid_rep = its report and EDX the
+;                bytes of it that came, three or more: buttons, X and
+;                Y as signed bytes, and in a fourth byte, when there is
+;                one, the wheel.
+;
+; Straight to the mouse driver's own two ways in, ms_wheel and
+; ms_motion.  It used to go round by ms_ps2byte as the three bytes of a
+; PS/2 packet, and cannot now: a PS/2 packet is three bytes or four as
+; the PS/2 mouse has it (ms_pktlen), and a USB mouse beside a PS/2 one
+; would be assembled by the other's count.
+;
+; The report counts Y down the screen, as the driver does.  The wheel
+; is counted away from the hand, and the driver's notches are toward
+; it.
 ;=====================================================================
 usbhid_mouse:
         pushad
         mov     esi,OFFSET usbhid_rep
-        mov     al,[esi]
-        and     al,7                    ; left, right, middle: PS/2's order
-        or      al,08h                  ; the always-set bit
-        mov     cl,[esi+1]              ; X, as it is
-        mov     dl,[esi+2]              ; Y, which PS/2 counts up the desk
-        cmp     dl,80h
-        jne     uhm_ynot128
-        mov     dl,81h                  ; -128 has no negation in a byte
-uhm_ynot128:
-        neg     dl
-        test    cl,80h
-        jz      uhm_xpos
-        or      al,10h
-uhm_xpos:
-        test    dl,80h
-        jz      uhm_ypos
-        or      al,20h
-uhm_ypos:
-        call    ms_ps2byte
-        mov     al,cl
-        call    ms_ps2byte
-        mov     al,dl
-        call    ms_ps2byte
+        cmp     edx,4
+        jb      uhm_nowheel
+        movsx   eax,byte ptr [esi+3]
+        neg     eax
+        call    ms_wheel
+uhm_nowheel:
+        movzx   ebx,byte ptr [esi]
+        and     ebx,7                   ; left, right, middle: the driver's
+        movsx   ecx,byte ptr [esi+1]    ; order already
+        movsx   edx,byte ptr [esi+2]
+        call    ms_motion
         popad
         ret
 

@@ -349,6 +349,18 @@ void help_show( int topic_no )
             if ( key == K_MOUSE ) {
                 /* a subject pressed is a subject read; nothing else in
                    the box does anything, and a press outside it leaves */
+                if ( mouse.kind == ME_WHEEL ) {
+                    /* the wheel: the text, WHEEL_LINES lines a notch */
+                    first += mouse.wheel * WHEEL_LINES;
+                    if ( first > count - rows ) {
+                        first = count - rows;
+                    }
+                    if ( first < 0 ) {
+                        first = 0;
+                    }
+                    link = -1;
+                    continue;
+                }
                 if ( mouse.kind != ME_DOWN && mouse.kind != ME_DOUBLE ) {
                     continue;
                 }

@@ -138,6 +138,13 @@ hp_mwhat:
         mov     ebx,PLM_ENABLE
         mov     ah,80h
         call    mfield
+        ; the ID after it was asked for its wheel: 03 is a wheel, FF
+        ; that it did not answer.  Asked only of a mouse that was found
+        mov     edx,OFFSET msg_mwheel
+        call    puts
+        mov     ebx,PLM_WHEEL
+        mov     ah,40h                  ; read whenever the ID was
+        call    mfield
         call    crlf
 
 ;=====================================================================
@@ -689,6 +696,7 @@ msg_mack    db  '  reset ','$'
 msg_mbat    db  '  self-test ','$'
 msg_mid     db  '  id ','$'
 msg_men     db  '  enable ','$'
+msg_mwheel  db  '  wheel ','$'
 
 msg_pnp     db  13,10,'Plug and Play: ','$'
 msg_pnone   db  'no cards',13,10,'$'

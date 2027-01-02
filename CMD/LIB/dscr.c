@@ -1225,6 +1225,12 @@ static void mouse_poll( void )
             }
         }
     }
+#ifdef DISP_MIDDLE
+    /* the middle button: its presses, where the last one was */
+    if ( sys_mouse_count( 0, 2, &px, &py ) ) {
+        queue_event( ME_MIDDLE, MBTN_MIDDLE, px, py, 0 );
+    }
+#endif
     if ( gfx_on ) {
         moved = x != m_x || y != m_y;
     } else {
@@ -1281,6 +1287,9 @@ static void mouse_start( void )
     sys_mouse_count( 1, 0, &x, &y );
     sys_mouse_count( 0, 1, &x, &y );
     sys_mouse_count( 1, 1, &x, &y );
+#ifdef DISP_MIDDLE
+    sys_mouse_count( 0, 2, &x, &y );
+#endif
     sys_mouse_wheel();
     sys_mouse_state( &m_x, &m_y, &buttons );
     m_held = buttons & (MBTN_LEFT | MBTN_RIGHT);

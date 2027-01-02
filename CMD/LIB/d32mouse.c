@@ -64,24 +64,31 @@ void sys_mouse_state( int *x, int *y, int *buttons )
 }
 
 /*
- * A WHEEL, where the driver has one; the kernel's own driver has none,
- * and nothing may count on one.  The call is the one CuteMouse added and
+ * A WHEEL, where the mouse has one: the kernel's driver reports a PS/2
+ * or a USB mouse's wheel (IO\MOUSE.INC), but a mouse may have none, and
+ * nothing may count on one.  The call is the one CuteMouse added and
  * others took up: 11h answers AX = 574Dh ("WM") with bit 0 of CX set
  * when there is a wheel, and from then on 03h's BH is how far it turned
  * since the last 03h, signed, away from the hand negative.  Returns
  * that, added up since it was last asked; always 0 on a driver that does
  * not know the call, and until the first time it is asked.
  */
-int sys_mouse_wheel( void )
+static void wheel_ask( void )
 {
     REGS regs;
+
+    wheel_known = 1;
+    clear( &regs );
+    call33( &regs, 0x0011 );
+    wheel_there = (regs.eax & 0xFFFF) == 0x574D && (regs.ecx & 1);
+}
+
+int sys_mouse_wheel( void )
+{
     int turned;
 
     if ( !wheel_known ) {
-        wheel_known = 1;
-        clear( &regs );
-        call33( &regs, 0x0011 );
-        wheel_there = (regs.eax & 0xFFFF) == 0x574D && (regs.ecx & 1);
+        wheel_ask();
     }
     turned = wheel_turned;
     wheel_turned = 0;
@@ -146,4 +153,31 @@ void sys_mouse_inject( int buttons )
     clear( &regs );
     regs.ebx = (uint32_t)(buttons & 7);
     call21( &regs, 0xF00B );
+}
+
+static void wheel_inject( int notches )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.ebx = 0x0400;
+    regs.ecx = (uint32_t)(notches & 0xFF);
+    call21( &regs, 0xF00B );
+}
+
+/* ...and the wheel as if it had been turned, "notches" toward the hand
+   (negative: away).  The kernel counts notches only for a program that
+   has asked about a wheel that is there; and the call makes the mouse
+   one with a wheel, whatever is plugged in.  So where there was none, a
+   turn of nothing comes first, and the wheel is asked about again. */
+void sys_mouse_turn( int notches )
+{
+    if ( !wheel_known ) {
+        wheel_ask();
+    }
+    if ( !wheel_there ) {
+        wheel_inject( 0 );
+        wheel_ask();
+    }
+    wheel_inject( notches );
 }

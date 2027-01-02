@@ -71,6 +71,11 @@ TYPE \DS\DS7.SCR
 ECHO --- the picture DS7 wrote, when the screen was a graphics one:
 DIR \DS\DS701.BMP
 
+ECHO === DS10: the wheel - the files, the tree, the programs, help
+SET DSTEST=\DS\DS10.SCR
+DOSSHELL /T < C:\TESTS\DS10.KEY
+TYPE \DS\DS10.SCR
+
 ECHO === DS8: settings saved in the file DSINI names
 SET DSINI=\DS\TEST.INI
 SET DSTEST=\DS\DS8.SCR

@@ -766,7 +766,7 @@ static void to_cell( int x, int y, int *row, int *col )
     }
 }
 
-static void queue_event( int kind, int row, int col )
+static void queue_event( int kind, int row, int col, int wheel )
 {
     int next = (mq_tail + 1) % MQ_SIZE;
     uint32_t now;
@@ -792,14 +792,41 @@ static void queue_event( int kind, int row, int col )
     mqueue[mq_tail].row = row;
     mqueue[mq_tail].col = col;
     mqueue[mq_tail].shift = key_shift();
+    mqueue[mq_tail].wheel = wheel;
     mq_tail = next;
+}
+
+/* the wheel: notches turned while the last ones still wait go with
+   those, so a wheel spun fast fills no queue; and one event is never
+   more than WHEEL_MOST notches, whatever a slow program let pile up */
+static void queue_wheel( int row, int col, int turned )
+{
+    int last = (mq_tail + MQ_SIZE - 1) % MQ_SIZE, merge;
+
+    merge = mq_head != mq_tail && mqueue[last].kind == ME_WHEEL;
+    if ( merge ) {
+        turned += mqueue[last].wheel;
+    }
+    if ( turned > WHEEL_MOST ) {
+        turned = WHEEL_MOST;
+    }
+    if ( turned < -WHEEL_MOST ) {
+        turned = -WHEEL_MOST;
+    }
+    if ( merge ) {
+        mqueue[last].wheel = turned;
+        mqueue[last].row = row;
+        mqueue[last].col = col;
+        return;
+    }
+    queue_event( ME_WHEEL, row, col, turned );
 }
 
 /* what the driver has to say since the last look */
 static void mouse_poll( void )
 {
     int x, y, buttons, row, col, presses, releases, px, py, rx, ry;
-    int prow, pcol, rrow, rcol;
+    int prow, pcol, rrow, rcol, turned;
 
     if ( !mouse_on ) {
         return;
@@ -819,25 +846,44 @@ static void mouse_poll( void )
     /* the order they happened in: a button down now was pressed last */
     if ( buttons & 1 ) {
         if ( releases && m_down ) {
-            queue_event( ME_UP, rrow, rcol );
+            queue_event( ME_UP, rrow, rcol, 0 );
         }
         if ( presses ) {
-            queue_event( ME_DOWN, prow, pcol );
+            queue_event( ME_DOWN, prow, pcol, 0 );
         }
     } else {
         if ( presses ) {
-            queue_event( ME_DOWN, prow, pcol );
+            queue_event( ME_DOWN, prow, pcol, 0 );
         }
         if ( releases && (m_down || presses) ) {
-            queue_event( ME_UP, rrow, rcol );
+            queue_event( ME_UP, rrow, rcol, 0 );
         }
     }
     m_down = buttons & 1;
     if ( m_down && (row != m_row || col != m_col) && !presses ) {
-        queue_event( ME_DRAG, row, col );
+        queue_event( ME_DRAG, row, col, 0 );
     }
     m_row = row;
     m_col = col;
+    if ( style->options & SCR_WHEEL ) {
+        turned = sys_mouse_wheel();
+        if ( turned ) {
+            queue_wheel( row, col, turned );
+        }
+    }
+}
+
+/* the wheel's notches from before now are nobody's: a program that ran
+   in between, or the time the pointer was hidden.  The first time, this
+   is also what asks the driver about the wheel. */
+static void wheel_drop( void )
+{
+    int x, y, buttons;
+
+    if ( style->options & SCR_WHEEL ) {
+        sys_mouse_state( &x, &y, &buttons );
+        sys_mouse_wheel();
+    }
 }
 
 /* After the screen has its size, and again after every mode set or
@@ -875,6 +921,7 @@ void mouse_init( void )
     to_cell( x, y, &m_row, &m_col );
     sys_mouse_count( 0, 0, &x, &y );        /* nothing from before we started */
     sys_mouse_count( 1, 0, &x, &y );
+    wheel_drop();
 #ifdef SCR_GFX
     if ( gfx_on ) {
         sys_mouse_state( &x, &y, &m_down );
@@ -924,6 +971,9 @@ void mouse_hide( int hide )
         return;
     }
     mouse_hidden = hide;
+    if ( !hide ) {
+        wheel_drop();
+    }
 #ifdef SCR_GFX
     if ( gfx_on ) {
         return;
@@ -971,6 +1021,19 @@ static void test_mouse( int buttons, int row, int col )
         click_here = 1;                     /* a click: the next press here
                                                is a double one */
     }
+}
+
+/* test mode: FFh FBh and a signed byte - the wheel turned that many
+   notches where the pointer stands (21h/F0h AL=0Bh, BH=4), read back
+   through INT 33h as well.  Nothing, for a program that has not asked
+   for the wheel (SCR_WHEEL). */
+static void test_wheel( int notches )
+{
+    if ( !mouse_on || !(style->options & SCR_WHEEL) ) {
+        return;
+    }
+    sys_mouse_turn( notches );
+    mouse_poll();
 }
 
 /* a queued mouse event into "mouse": 1 if there was one */
@@ -1125,6 +1188,17 @@ static int test_key( void )
         }
         if ( next == 0xFF ) {
             return K_DUMP;
+        }
+        if ( next == 0xFB ) {                   /* the wheel: notches, signed */
+            next = sys_stdin_byte();
+            if ( next < 0 ) {
+                return K_EOF;
+            }
+            test_wheel( (int)(int8_t)next );
+            if ( mouse_next() ) {
+                return K_MOUSE;
+            }
+            continue;
         }
 #ifdef SCR_GFX
         if ( next == 0xFE ) {

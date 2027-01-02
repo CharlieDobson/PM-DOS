@@ -321,6 +321,103 @@ The CD-ROM extensions are part of the kernel, and a drive has its
 letter from boot.  There is nothing to load.
 #examples
     cdex
+#topic CERULEAN|Cerulean
+Starts Cerulean, a web browser.
+
+{b}Syntax{p}
+
+    CERULEAN [address] [/G:width]
+
+{b}Parameters{p}
+
+address
+    The page to open, such as www.vogons.org or
+    https://example.com/index.html.  An address with no http:// or
+    https:// in front is taken as http://.  The name of a file on a
+    disk opens that file.  Defaults to the home page if none
+    specified.
+
+{b}Switches{p}
+
+/G:width
+    Starts on a screen 640, 800, 1024 or 1280 pixels wide.  Defaults
+    to the screen Cerulean was last used on.
+
+{b}Related Commands{p}
+
+Cerulean needs [[TCPIP.SYS]] to reach a network.  To save a file from
+a web server without showing the file, see [[WGET]].
+#notes
+{b}Tabs{p}
+
+Each tab holds one page and its own history.  Ctrl+T opens a new tab
+and Ctrl+W closes the current tab.  Ctrl+Tab moves to the next tab.
+Shift+click on a link, or a click with the middle mouse button, opens
+the link in a new tab.  A click with the middle mouse button on a tab
+closes that tab.
+
+{b}Keys{p}
+
+    Alt+D or F6         Moves to the address line.
+    Alt+Left            Goes back a page.
+    Alt+Right           Goes forward a page.
+    Alt+Home            Goes to the home page.
+    F5                  Fetches the page again.
+    Esc                 Stops a page that is loading.
+    F11                 Gives the whole screen to the page.
+    Ctrl+O              Opens an address or a file.
+    Ctrl+S              Saves the page to a file.
+    Ctrl+D              Adds the page to the favorites.
+    Tab                 Moves to the next field of a form.
+    Alt+F4              Exits Cerulean.
+
+{b}Screen{p}
+
+Cerulean needs a graphics screen of at least 640 by 480.  To change the
+screen while Cerulean is running, choose Screen from the View menu.
+
+{b}Secure pages{p}
+
+For an https:// address, TCPIP.SYS checks the site's certificate
+against the root certificates in CACERT.BND, using TLS 1.3 or TLS 1.2.
+If the check fails, the page is not shown and the reason is given.
+The status bar says Secure for a page that was checked.  If TCPIP.SYS
+found no CACERT.BND, the status bar says Not checked.
+
+TCPIP.SYS holds up to four secure connections at a time.  Cerulean
+opens a second, third and fourth connection to a site when the parts
+of a page are slow to arrive.
+
+{b}Cache{p}
+
+Pages and pictures are kept in the NETCACHE directory under the
+directory the TEMP environment variable names, and are used again on
+the next visit.  Files deleted from the cache are not kept for
+UNDELETE.  To change the size of the cache or empty the cache, choose
+Options from the View menu.
+
+{b}Files{p}
+
+Cerulean keeps the settings in CERULEAN.INI, the favorites in
+CERULEAN.FAV and the cookies in CERULEAN.CKY, in the directory
+CERULEAN.EXE is in.
+
+{b}Limits{p}
+
+Cerulean does not run scripts, so a page that is built by a script
+shows little or nothing.  Animated pictures show their first frame.
+#examples
+To open a site:
+
+    cerulean www.vogons.org
+
+To open a secure page on a screen 1024 pixels wide:
+
+    cerulean https://www.vogons.org/ /g:1024
+
+To open a page saved on a disk:
+
+    cerulean c:\pages\index.htm
 #topic CHKDSK|Chkdsk
 Checks a disk and reports on it.  With /F, it repairs what it finds.
 

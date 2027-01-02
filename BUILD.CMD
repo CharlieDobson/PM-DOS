@@ -52,7 +52,7 @@ rem     PMDOS2.IMG   the help disk: HELP.EXE and HELP.HLP, which do not
 rem                  fit on the boot disk, and LRGDISK.386 and
 rem                  LRGSTAT.EXE, which stopped fitting on 2026-10-24,
 rem                  and what came after it: MODE, DEBUG, QBASIC with
-rem                  QBASIC.HLP and QBRUN
+rem                  QBASIC.HLP, QBRUN and CHECKERS.BAS
 rem     PMDOS3.IMG   the applications disk: PMWRITE.EXE, which is over
 rem                  half a megabyte and fits on neither of the others,
 rem                  XARC.EXE, which was on no diskette until this one
@@ -388,7 +388,7 @@ rem each one has to be named here too: a directory missing from this
 rem list is one whose failed assembly links yesterday's object.  (A
 rem failed COMPILE does not need it - wcc386, unlike wasm, returns an
 rem error - but CHKDSK's and LABEL's startup is assembled like the rest.)
-for %%D in (LIB PMWRITE MPLAY ANSI DISPLAY ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT FSCONV HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
+for %%D in (LIB PMWRITE MPLAY CERULEAN ANSI DISPLAY ATTRIB CACHE CDEX CHKDSK CHOICE DEBUG DEFRAG DELTREE DISKCOMP DISKCOPY DRIVES EDIT FC FDISK FIND FORMAT FSCONV HELP ISAPNP KEYB LABEL LFNAPI LRGDISK MEM MODE MORE MOUNT MOVE PMD QBASIC SCANDISK SETUP SHUTDOWN SORT SYS TREE TREEVIEW UNDELETE USB XARC XCOPY NET SNTP WGET FTP TELNET IPCONFIG PING) do if exist CMD\%%D\*.obj del /q CMD\%%D\*.obj
 if exist CMD\NET\TLS\*.obj del /q CMD\NET\TLS\*.obj
 if exist NLS\*.obj del /q NLS\*.obj
 rem ...and the 32-bit drivers under DRV\, the shared base and a
@@ -1180,14 +1180,14 @@ cd CMD\QBASIC
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
 wasm -q jmp.asm                                 || goto :fail
 wasm -q -fpi87 fpu.asm                          || goto :fail
-for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
+for %%M in (main mem num bigdec lex list csym cexpr comp vm qstr rtlib cons using file gfx draw snd mach cpu86 mouse doc prog sys_d32 ide_dlgs ide_help ide_scr ide_ui ide_view pack rtmain) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=..\LIB %%M.c || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -fpi87 -i=. -i=..\LIB -fo=docline.obj ..\LIB\docline.c || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBASIC.EXE ^
-    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,..\LIB\qbword.obj,ide_help.obj,ide_scr.obj,..\LIB\scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,main.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,lex.obj,list.obj,csym.obj,cexpr.obj,comp.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,cpu86.obj,mouse.obj,doc.obj,docline.obj,prog.obj,sys_d32.obj,ide_dlgs.obj,..\LIB\strlist.obj,..\LIB\qbword.obj,ide_help.obj,ide_scr.obj,..\LIB\scr.obj,ide_ui.obj,ide_view.obj,pack.obj,jmp.obj,fpu.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\QBRUN.EXE ^
-    file dosint.obj,rtmain.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,pack.obj,sys_d32.obj,jmp.obj,fpu.obj ^
+    file dosint.obj,rtmain.obj,..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,mem.obj,num.obj,bigdec.obj,vm.obj,qstr.obj,rtlib.obj,cons.obj,using.obj,file.obj,gfx.obj,draw.obj,snd.obj,mach.obj,cpu86.obj,mouse.obj,pack.obj,sys_d32.obj,jmp.obj,fpu.obj ^
     file ..\LIB\d32core.obj,..\LIB\d32brk.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
@@ -1328,6 +1328,44 @@ wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\MPLAY.EX
     file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj ^
     file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,src.obj,eq.obj,tag.obj,dectab.obj,wav.obj,voc.obj,midi.obj,mdopl.obj,mdsyn.obj,mdbank.obj ^
     file mp3.obj,mp3l12.obj,mp3l3.obj,mp3syn.obj,mp3tab.obj,ogg.obj,vbdec.obj,vbmdct.obj,vbtab.obj,flac.obj ^
+    order clname CODE clname DATA clname BSS clname D32END || goto :fail
+cd ..\..
+rem CERULEAN is C: a web browser with the look of Internet Explorer 4,
+rem and tabs besides, on graphics screens of 640x480, 800x600, 1024x768
+rem and 1280x1024, changed between while it runs.  The engine is its
+rem own.  HTML.C makes a page's tree; CSSPARSE.C, CSSPROP.C, CSSSEL.C and
+rem STYLE.C give every element its style; BOXTREE.C, LAYOUT.C, INLINE.C,
+rem TABLE.C and FLEX.C lay the boxes out and PAINT.C draws them; FONT.C
+rem draws TrueType faces (the built-in one is PMWRITE's SFONT.C, and a
+rem page's own faces come through WOFF.C); IMAGE.C and JPEG.C read PNG,
+rem GIF, BMP and JPEG; FORMS.C is what the user typed into a form.
+rem FETCH.C is HTTP/1.1 over TCPIP.SYS's sockets (NET_D32.C), and https
+rem is the stack's own TLS 1.3 and 1.2, which checks a site against
+rem CACERT.BND.  CACHE.C keeps what came in %%TEMP%%\NETCACHE and deletes
+rem there past the delete protection; COOKIE.C keeps the cookies.  Pages'
+rem scripts are not run.  There is no floating point in it and no C
+rem library.  Its screen, menus and dialogs are CMD\LIB's DSCR.C, DGFX.C,
+rem DUI.C and FBOX.C, compiled here against this folder's SYS.H as
+rem PMWRITE and MPLAY compile them; inflating, the code pages and the
+rem built-in face are compiled from PMWRITE's folder as they stand.  Its
+rem test mode is CETEST naming a log and keys from a redirected file,
+rem written by TOOLS\MKPWKEYS.PL; MKCER.CMD builds it alone into any
+rem folder, and MKHOST.CMD builds the engine as a Windows console
+rem program.  Nothing here needs those.
+cd CMD\CERULEAN
+wasm -q -i=..\..\INC dosint.asm                 || goto :fail
+wasm -q jmp.asm                                 || goto :fail
+for %%M in (main tabs shell cbase url charset html cssprop cssparse csssel style font image jpeg cache cookie fileput fetch net_d32 woff page forms ^
+  boxtree layout inline table flex paint sys_d32) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\PMWRITE -i=..\PMWRITE\PDF -i=..\..\INC %%M.c || goto :fail
+for %%M in (dscr dgfx dui fbox) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\PMWRITE -i=..\PMWRITE\PDF -i=..\..\INC -fo=%%M.obj ..\LIB\%%M.c || goto :fail
+for %%M in (flate crc cptab) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\PMWRITE -i=..\PMWRITE\PDF -i=..\..\INC -fo=%%M.obj ..\PMWRITE\%%M.c || goto :fail
+for %%M in (sfont fx) do wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -ox -w4 -we -zp4 -i=. -i=..\LIB -i=..\PMWRITE -i=..\PMWRITE\PDF -i=..\..\INC -fo=%%M.obj ..\PMWRITE\PDF\%%M.c || goto :fail
+wlink form raw bin option offset=0x2000 option eliminate name ..\..\BIN\CERULEAN.EXE ^
+    file dosint.obj,jmp.obj,main.obj,tabs.obj,shell.obj,cbase.obj,url.obj,charset.obj,html.obj,cssprop.obj,cssparse.obj,csssel.obj,style.obj,font.obj,image.obj,jpeg.obj ^
+    file cache.obj,cookie.obj,fileput.obj,fetch.obj,net_d32.obj,woff.obj,page.obj,forms.obj,boxtree.obj,layout.obj,inline.obj,table.obj,flex.obj,paint.obj ^
+    file dscr.obj,dgfx.obj,dui.obj,fbox.obj,..\LIB\strlist.obj,sys_d32.obj,flate.obj,crc.obj,cptab.obj,sfont.obj,fx.obj ^
+    file ..\LIB\rtmem.obj,..\LIB\rtstr.obj,..\LIB\rtdec.obj,..\LIB\rtheap.obj,..\LIB\rtalloc.obj,..\LIB\rtfmt.obj,..\LIB\rtpool.obj ^
+    file ..\LIB\d32core.obj,..\LIB\d32dir.obj,..\LIB\d32path.obj,..\LIB\d32file.obj,..\LIB\d32find.obj,..\LIB\d32con.obj,..\LIB\d32mouse.obj,..\LIB\d32vid.obj,..\LIB\d32prog.obj,..\LIB\d32self.obj ^
     order clname CODE clname DATA clname BSS clname D32END || goto :fail
 cd ..\..
 rem XARC is C: XArchive's DOS program made native - zip, 7z, RAR, CAB,
@@ -1519,7 +1557,7 @@ rem /T like the rest.
 for %%F in (CMD.EXE CHOICE.COM MORE.COM SORT.COM SYS.COM FORMAT.COM MEM.EXE FDISK.EXE MOUNT.EXE ^
   CACHE.EXE UNDELETE.EXE CDEX.EXE SHUTDOWN.EXE FIND.EXE DISKCOPY.COM DISKCOMP.COM MOVE.EXE DELTREE.EXE TREE.EXE MODE.EXE ^
   ATTRIB.EXE CHKDSK.EXE LABEL.EXE XCOPY.EXE EDIT.EXE FC.EXE ISAPNP.EXE PMD.EXE DOSSHELL.EXE QBASIC.EXE ^
-  PMWRITE.EXE MPLAY.EXE SCANDISK.EXE DEFRAG.EXE FSCONV.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE ^
+  PMWRITE.EXE MPLAY.EXE CERULEAN.EXE SCANDISK.EXE DEFRAG.EXE FSCONV.EXE XARC.EXE TREEVIEW.EXE KEYB.COM HELP.EXE USB.EXE DEBUG.EXE ^
   SNTP.EXE WGET.EXE FTP.EXE TELNET.EXE NET.EXE SMBSRV.EXE IPCONFIG.EXE PING.EXE) do TOOLS\D32BIND.EXE BIN\%%F TOOLS\D32STUB.EXE /T || goto :fail
 TOOLS\D32BIND.EXE BIN\QBRUN.EXE TOOLS\D32STUB.EXE || goto :fail
 rem SETUP is the one with a 16-bit version of its own: the MS-DOS half
@@ -2805,6 +2843,18 @@ wasm -q -i=..\INC ms32test.asm                   || goto :fail
 wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\MS32TEST.EXE file ms32test.obj || goto :fail
 cd ..
 
+echo === CLIPTEST.COM (INT 2Fh AH=17h from a DOS box: the clipboard) ===
+cd TOOLS
+wasm -q -i=..\INC cliptest.asm                   || goto :fail
+wlink form raw bin name ..\BIN\TESTS\CLIPTEST.COM file cliptest.obj order clname CODE offset=0x100 || goto :fail
+cd ..
+
+echo === CLIP32.EXE (21h/F1h AL=2Fh from a native program: the clipboard) ===
+cd TOOLS
+wasm -q -i=..\INC clip32.asm                     || goto :fail
+wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\CLIP32.EXE file clip32.obj || goto :fail
+cd ..
+
 echo === RAWKEY.EXE (21h/F0h AL=0Fh, 10h: the scan codes for a native program) ===
 cd TOOLS
 wasm -q -i=..\INC rawkey.asm                     || goto :fail
@@ -3025,8 +3075,9 @@ rem TREEVIEW.EXE went on to the applications disk on 2026-11-14, so
 rem that this one has room for the help to grow: 360K free then.
 rem DISPLAY.SYS and the three .CPI files came on 2026-12-19, beside
 rem MODE.EXE, which loads them: 175K of the 380K that was left.
+rem CHECKERS.BAS, a game for QBASIC, came on 2026-12-31: 51K.
 echo === PMDOS2.IMG (the help disk) ===
-TOOLS\MKDISK.EXE IMAGES\PMDOS2.IMG BIN\BOOT.BIN -label "PM-DOS HELP" -nolfn BIN\HELP.EXE DISK\HELP.HLP BIN\LRGDISK.386 BIN\LRGSTAT.EXE BIN\UNDELETE.386 BIN\MODE.EXE BIN\DISPLAY.SYS BIN\EGA.CPI BIN\EGA2.CPI BIN\EGA3.CPI BIN\DEBUG.EXE BIN\QBASIC.EXE DISK\QBASIC.HLP BIN\QBRUN.EXE || goto :fail
+TOOLS\MKDISK.EXE IMAGES\PMDOS2.IMG BIN\BOOT.BIN -label "PM-DOS HELP" -nolfn BIN\HELP.EXE DISK\HELP.HLP BIN\LRGDISK.386 BIN\LRGSTAT.EXE BIN\UNDELETE.386 BIN\MODE.EXE BIN\DISPLAY.SYS BIN\EGA.CPI BIN\EGA2.CPI BIN\EGA3.CPI BIN\DEBUG.EXE BIN\QBASIC.EXE DISK\QBASIC.HLP BIN\QBRUN.EXE DISK\CHECKERS.BAS || goto :fail
 
 rem === PMDOS3.IMG - the applications disk ===
 rem The full-screen programs that are not needed to start or mend a
@@ -3042,6 +3093,8 @@ rem rest: 740K), which fits beside nothing here.  MKHD.CMD puts all of
 rem it on the hard disks and SETUP.LST on the Setup disks.  MPLAY.EXE
 rem and the two sound card drivers came on 2026-11-15, into the 390K
 rem that was left.
+rem CERULEAN.EXE (2027-01-01) is with the network, on no diskette: it
+rem is no use without the drivers, and there is not the room.
 echo === PMDOS3.IMG (the applications disk) ===
 TOOLS\MKDISK.EXE IMAGES\PMDOS3.IMG BIN\BOOT.BIN -label "PM-DOS APPS" -nolfn BIN\PMWRITE.EXE BIN\XARC.EXE BIN\TREEVIEW.EXE BIN\MPLAY.EXE BIN\SBLASTER.SYS BIN\ES1371.SYS || goto :fail
 
@@ -3060,7 +3113,7 @@ TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
     TESTS BIN\TESTS\DRIVES.EXE BIN\TESTS\LFNAPI.COM BIN\TESTS\HELLO.COM BIN\TESTS\HELLOX.EXE BIN\TESTS\ARGS.COM ^
     BIN\TESTS\XMSTEST.COM BIN\TESTS\A20TEST.COM BIN\TESTS\MEMPROBE.COM BIN\TESTS\EXECTST.COM BIN\TESTS\TSRTEST.COM ^
     BIN\TESTS\I13TEST.COM BIN\TESTS\CURTEST.COM BIN\TESTS\DPMITEST.COM BIN\TESTS\DPMI24.COM BIN\TESTS\DEVTEST.COM ^
-    BIN\TESTS\APITEST.COM BIN\TESTS\IDLETEST.COM BIN\TESTS\HOOKTEST.COM BIN\TESTS\VECBACK.COM BIN\TESTS\SCRBACK.COM BIN\TESTS\VIFTEST.COM BIN\TESTS\TRAPBEN.COM BIN\TESTS\MSTEST.COM BIN\TESTS\LOLTEST.COM BIN\TESTS\RMTEST.COM ^
+    BIN\TESTS\APITEST.COM BIN\TESTS\IDLETEST.COM BIN\TESTS\HOOKTEST.COM BIN\TESTS\VECBACK.COM BIN\TESTS\SCRBACK.COM BIN\TESTS\VIFTEST.COM BIN\TESTS\TRAPBEN.COM BIN\TESTS\MSTEST.COM BIN\TESTS\CLIPTEST.COM BIN\TESTS\LOLTEST.COM BIN\TESTS\RMTEST.COM ^
     BIN\TESTS\RMFIND.COM BIN\TESTS\PARKTEST.EXE BIN\TESTS\WINTEST.COM BIN\TESTS\PARKWIN.COM ^
     BIN\TESTS\PARKEXEC.COM BIN\TESTS\PEKID.COM BIN\TESTS\PROBE13.COM BIN\TESTS\SFTSCAN.COM ^
     BIN\TESTS\XMSREPT.COM BIN\TESTS\CDXTEST.COM BIN\TESTS\CDATEST.COM ^
@@ -3069,7 +3122,7 @@ TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
     BIN\TESTS\BUFTEST.COM BIN\TESTS\UMBTEST.COM BIN\TESTS\EMSTEST.COM BIN\TESTS\EMS4TEST.COM BIN\TESTS\DEVCRIT.EXE ^
     BIN\TESTS\I24TEST.COM BIN\TESTS\VFYTEST.EXE BIN\TESTS\IDETEST.EXE BIN\TESTS\HWPROBE.EXE BIN\TESTS\AHCITEST.EXE BIN\TESTS\F32TEST.COM BIN\TESTS\FNDTEST.EXE ^
     BIN\TESTS\CFGTEST.COM BIN\TESTS\CACHETST.COM BIN\TESTS\VFTEST.COM BIN\TESTS\SHARETST.COM BIN\TESTS\TESTDEV.SYS BIN\TESTS\ANSITEST.COM BIN\TESTS\TESTBLK.SYS BIN\TESTS\IOCDEV.SYS BIN\TESTS\SVTEST.COM BIN\TESTS\SVDEV.SYS BIN\TESTS\DRVTEST.COM BIN\TESTS\CDSTEST.COM BIN\TESTS\NETTEST.COM BIN\TESTS\NDTEST.SYS BIN\TESTS\NDRVTEST.EXE BIN\TESTS\NICTEST.EXE BIN\TESTS\SOCKTEST.EXE BIN\TESTS\SEEKWR.COM BIN\TESTS\BLKTEST.COM BIN\TESTS\RDTEST.COM BIN\TESTS\CTRYDMP.COM BIN\TESTS\NLSTEST.COM BIN\TESTS\KBLTEST.COM BIN\TESTS\LOCKTEST.COM BIN\TESTS\BRKTEST.COM BIN\TESTS\BRK32.EXE ^
-    BIN\TESTS\CTRYTEST.COM BIN\TESTS\CRASH.EXE BIN\TESTS\R3TEST.EXE BIN\TESTS\MS32TEST.EXE BIN\TESTS\RAWKEY.EXE BIN\TESTS\VPICTEST.COM BIN\TESTS\TIMERTST.COM BIN\TESTS\RMIVT.COM BIN\TESTS\IRQXTEST.COM BIN\TESTS\IRQXWAIT.EXE BIN\TESTS\DMATEST.COM BIN\TESTS\DPMIIRQ.COM BIN\TESTS\DPMII32.COM BIN\TESTS\DPMIVEC.COM BIN\TESTS\DPMIV32.COM BIN\TESTS\DPMIEXC.COM BIN\TESTS\DPMIE32.COM BIN\TESTS\DPMINEST.COM BIN\TESTS\VDSTEST.COM BIN\TESTS\NICIRQ.COM BIN\TESTS\PCITEST.EXE BIN\TESTS\IRQTEST.EXE BIN\TESTS\FPUTEST.COM BIN\TESTS\FPU32.EXE BIN\TESTS\DPMIFPU.COM BIN\TESTS\DPMIFP32.COM ^
+    BIN\TESTS\CTRYTEST.COM BIN\TESTS\CRASH.EXE BIN\TESTS\R3TEST.EXE BIN\TESTS\MS32TEST.EXE BIN\TESTS\CLIP32.EXE BIN\TESTS\RAWKEY.EXE BIN\TESTS\VPICTEST.COM BIN\TESTS\TIMERTST.COM BIN\TESTS\RMIVT.COM BIN\TESTS\IRQXTEST.COM BIN\TESTS\IRQXWAIT.EXE BIN\TESTS\DMATEST.COM BIN\TESTS\DPMIIRQ.COM BIN\TESTS\DPMII32.COM BIN\TESTS\DPMIVEC.COM BIN\TESTS\DPMIV32.COM BIN\TESTS\DPMIEXC.COM BIN\TESTS\DPMIE32.COM BIN\TESTS\DPMINEST.COM BIN\TESTS\VDSTEST.COM BIN\TESTS\NICIRQ.COM BIN\TESTS\PCITEST.EXE BIN\TESTS\IRQTEST.EXE BIN\TESTS\FPUTEST.COM BIN\TESTS\FPU32.EXE BIN\TESTS\DPMIFPU.COM BIN\TESTS\DPMIFP32.COM ^
     BIN\TESTS\LPTTEST.COM BIN\TESTS\RMSPEED.COM BIN\TESTS\HNDTEST.COM BIN\TESTS\RMFSTEST.COM BIN\TESTS\WINDRV.EXE BIN\TESTS\VBETEST.EXE ^
     BIN\TESTS\EXECLEAK.EXE BIN\TESTS\SLOTTEST.EXE BIN\TESTS\BIGMEM.EXE BIN\TESTS\LRGTEST.COM BIN\TESTS\ATAPIRD.COM BIN\TESTS\SRSTTEST.COM ^
     BIN\TESTS\SDSTAT.COM BIN\TESTS\TICKS.COM BIN\TESTS\MOVEPROB.EXE BIN\TESTS\DSPTEST.COM BIN\TESTS\STDSHR.COM BIN\TESTS\STDSHR32.EXE BIN\TESTS\WINSWEEP.EXE BIN\TESTS\TIMEPROB.EXE BIN\TESTS\SPYTICK.EXE DISK\BATTEST.BAT ^
@@ -3079,8 +3132,8 @@ TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
     DISK\DISKTEST.BAT DISK\IMGTEST.BAT DISK\DEEPTEST.BAT DISK\FDTEST.BAT DISK\NULTEST.BAT DISK\CRASHTST.BAT DISK\UDTEST.BAT DISK\UNDTEST.BAT DISK\APITEST.BAT ^
     DISK\LOLTEST.BAT DISK\PARK.BAT DISK\PARKXMS.BAT DISK\SWTEST.BAT ^
     DISK\DIRTEST.BAT DISK\GLUETEST.BAT DISK\FMTTEST.BAT DISK\FMT1.KEY DISK\FMT2.KEY DISK\RENTEST.BAT DISK\FORFTEST.BAT DISK\KEYTEST.BAT DISK\KEYTEST.KEY DISK\C16TEST.BAT DISK\C16SUB.BAT DISK\XCTEST.CMD DISK\XCEL.BAT ^
-    DISK\BUSTEST.BAT DISK\FPUTEST.BAT DISK\MSTEST.BAT DISK\EDTEST.BAT DISK\FDM1.KEY DISK\ED1.KEY DISK\ED2.KEY DISK\ED3.KEY DISK\ED4.KEY DISK\ED5.KEY DISK\ED6.KEY DISK\ED7.KEY DISK\ED8.KEY DISK\ED9.KEY DISK\ED10.KEY DISK\ED11.KEY DISK\ED12.KEY DISK\ED13.KEY DISK\ED14.KEY DISK\ED15.KEY DISK\ED16.KEY DISK\ED17.KEY DISK\EDBIN.DAT DISK\EDTABS.DAT DISK\EDLF.DAT DISK\PMDTEST.BAT DISK\PMD1.KEY DISK\PMD2.KEY DISK\PMD3.KEY DISK\PMD4.KEY DISK\PMD5.KEY DISK\HLPTEST.BAT DISK\HL1.KEY DISK\HL2.KEY DISK\HL3.KEY ^
-    DISK\DSTEST.BAT DISK\DS1.KEY DISK\DS2.KEY DISK\DS3.KEY DISK\DS4.KEY DISK\DS5.KEY DISK\DS6.KEY DISK\DS7.KEY DISK\DS8.KEY DISK\DS9.KEY ^
+    DISK\BUSTEST.BAT DISK\FPUTEST.BAT DISK\MSTEST.BAT DISK\CLIPTEST.BAT DISK\EDTEST.BAT DISK\FDM1.KEY DISK\ED1.KEY DISK\ED2.KEY DISK\ED3.KEY DISK\ED4.KEY DISK\ED5.KEY DISK\ED6.KEY DISK\ED7.KEY DISK\ED8.KEY DISK\ED9.KEY DISK\ED10.KEY DISK\ED11.KEY DISK\ED12.KEY DISK\ED13.KEY DISK\ED14.KEY DISK\ED15.KEY DISK\ED16.KEY DISK\ED17.KEY DISK\ED18.KEY DISK\EDBIN.DAT DISK\EDTABS.DAT DISK\EDLF.DAT DISK\PMDTEST.BAT DISK\PMD1.KEY DISK\PMD2.KEY DISK\PMD3.KEY DISK\PMD4.KEY DISK\PMD5.KEY DISK\HLPTEST.BAT DISK\HL1.KEY DISK\HL2.KEY DISK\HL3.KEY DISK\HL4.KEY DISK\HL5.KEY ^
+    DISK\DSTEST.BAT DISK\DS1.KEY DISK\DS2.KEY DISK\DS3.KEY DISK\DS4.KEY DISK\DS5.KEY DISK\DS6.KEY DISK\DS7.KEY DISK\DS8.KEY DISK\DS9.KEY DISK\DS10.KEY ^
     DISK\ATTRTEST.BAT DISK\MVTEST.BAT DISK\DTTEST.BAT DISK\TREETEST.BAT DISK\HELPTEST.BAT DISK\R3TEST.BAT DISK\D32TEST.BAT DISK\BOXTEST.BAT DISK\WINDOS.BAT DISK\BIG16.BAT ^
     DISK\CCALIVE.BAT DISK\CCFOR.BAT DISK\CCONE.BAT DISK\FDLTEST.BAT DISK\FDRTEST.BAT DISK\FD32TEST.BAT DISK\FDMTEST.BAT || goto :fail
 

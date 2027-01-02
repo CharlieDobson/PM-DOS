@@ -412,31 +412,33 @@ con_getcur:
 ;=====================================================================
 con_putcells:
         pushad
-        call    ms_conhide
         call    con_sync
         call    cc_clip
         jecxz   cpc_out
         mov     edi,[con_vbase]
         lea     edi,[edi+ebx*2]
+        mov     eax,edi
+        call    ms_conhide_at           ; only a mouse cursor in these cells
         cld
         rep     movsw
-cpc_out:
         call    ms_conshow
+cpc_out:
         popad
         ret
 
 con_getcells:
         pushad
-        call    ms_conhide
         call    con_sync
         call    cc_clip
         jecxz   cgc_out
         mov     esi,[con_vbase]
         lea     esi,[esi+ebx*2]
+        mov     eax,esi
+        call    ms_conhide_at
         cld
         rep     movsw
-cgc_out:
         call    ms_conshow
+cgc_out:
         popad
         ret
 

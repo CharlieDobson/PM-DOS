@@ -583,7 +583,9 @@ QBasic 1.1 runs, with these differences:
     þ There is no real mode.  DEF SEG, PEEK and POKE reach the
       program's own variables, the output screen (B800 and A000), the
       BIOS data area (0040) and the ROMs; other addresses read 0.
-    þ CALL ABSOLUTE gives "Advanced feature unavailable".
+    þ CALL ABSOLUTE runs 8086 machine code by carrying the code out
+      itself.  The code can call the mouse driver (interrupt 33h) and
+      no other interrupt: see \aCALL ABSOLUTE\vABSOLUTE\v.
     þ SHELL starts the PM-DOS command interpreter.
     þ A line typed in the Immediate window while the program is stopped
       runs in the stopped program; a change to the program's text means
@@ -1279,8 +1281,9 @@ ERR code: 72
 .context Advanced feature unavailable
 .topic Advanced feature unavailable
 The statement asks for something this QBasic does not do.
-On PM-DOS that includes CALL ABSOLUTE, which would run
-real-mode machine code.
+On PM-DOS that includes machine code (CALL ABSOLUTE) that
+uses an instruction newer than the 80186, calls an
+interrupt other than 33h, or sets a mouse event handler.
 
 ERR code: 73
 .context Rename across disks
@@ -1489,10 +1492,19 @@ memory, usually in an INTEGER array.
 The machine code must end with a far return that also removes its
 arguments from the stack.
 
-In this QBasic there is no real mode to run 16-bit machine code in, so
-CALL ABSOLUTE stops with "Advanced feature unavailable".  A program that
-uses CALL ABSOLUTE still loads and can be edited; the error comes only
-when the statement runs.
+This QBasic is a 32-bit program and carries the machine code out itself,
+one instruction at a time.  The code can use the instructions of the
+8086 and the 80186, and can call the mouse driver with interrupt 33h.
+These stop the program with "Advanced feature unavailable":
+
+    þ An instruction of the 386 or of the math coprocessor.
+    þ Any interrupt other than 33h.
+    þ Code that is not in the program's own memory.
+    þ Asking the mouse driver to call the program when the mouse
+      moves (functions 0Ch, 14h and 18h).  Ask for the position and
+      the buttons instead (functions 3, 5 and 6).
+
+CALL ABSOLUTE takes up to 32 arguments here.
 
 Example:
     DIM code%(20)

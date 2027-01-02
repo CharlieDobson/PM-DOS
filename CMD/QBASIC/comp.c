@@ -696,12 +696,24 @@ static void call_sub( int parens )
     c_call_back( base );
 }
 
-/* an expression's value that nothing takes: a string's reference goes too */
-static void expr_dropped( void )
+/* Is the argument at the current token the last in its parentheses:
+   does a ) end it, and not a comma? */
+static int abs_last_arg( void )
 {
-    QTYPE type = expr();                        /* (IS_STRT reads its argument twice) */
+    int at, depth = 0;
 
-    c_op( IS_STRT( type ) ? OP_POPS : OP_POPN );
+    for ( at = cc->tp; cc->toks[at].kind != TK_EOL; at++ ) {
+        if ( cc->toks[at].kind == TK_LPAREN ) {
+            depth++;
+        } else if ( cc->toks[at].kind == TK_RPAREN ) {
+            if ( depth-- == 0 ) {
+                break;
+            }
+        } else if ( cc->toks[at].kind == TK_COMMA && depth == 0 ) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void st_call( void )
@@ -715,26 +727,24 @@ static void st_call( void )
        is machine code unless the program has a SUB of that name */
     c_name_of( c_tok(), upper );
     if ( c_tok()->kw == 0 && str_cmp( upper, "ABSOLUTE" ) == 0 && sym_find( &cc->module, upper, 0, SK_PROC ) == NULL ) {
-        /* machine code: there is no real mode here to run it in */
+        /* machine code, which MACH.C's rtf_CALLABS runs: every argument
+           but the last by its address, then the last one's value - the
+           offset the code starts at - and how many there were */
+        int count = 1;
+
         c_next();
         c_need( TK_LPAREN, "(" );
-        for ( ;; ) {
-            VREF ref;
-            int save = cc->tp;
-            unsigned int at = c_here();
-            if ( c_is( TK_ID ) && c_var( &ref, 0, 0 ) && (c_is( TK_COMMA ) || c_is( TK_RPAREN )) ) {
-                cc->code_len = at;
-            } else {
-                cc->tp = save;
-                cc->code_len = at;
-                expr_dropped();
+        while ( !abs_last_arg() ) {
+            if ( count > ABS_MAXARGS ) {
+                c_fail_err( E_ARG_COUNT );
             }
-            if ( !c_accept( TK_COMMA ) ) {
-                break;
-            }
+            c_abs_arg();
+            c_need( TK_COMMA, "," );
+            count++;
         }
+        expr_long();
         c_need( TK_RPAREN, ")" );
-        c_push_l( 0 );
+        c_push_l( count );
         c_rt( RT_CALLABS );
         return;
     }

@@ -356,8 +356,9 @@ ERR code: 72
 #topic Advanced feature unavailable
 #context Advanced feature unavailable
 The statement asks for something this QBasic does not do.
-On PM-DOS that includes CALL ABSOLUTE, which would run
-real-mode machine code.
+On PM-DOS that includes machine code (CALL ABSOLUTE) that
+uses an instruction newer than the 80186, calls an
+interrupt other than 33h, or sets a mouse event handler.
 
 ERR code: 73
 #topic Rename across disks

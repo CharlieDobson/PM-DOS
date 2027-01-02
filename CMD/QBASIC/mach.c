@@ -30,10 +30,15 @@
  * and OUT - except the keyboard controller's and A20's (60h, 64h, 92h),
  * which INP answers from the key queue and OUT ignores.
  *
- * CALL ABSOLUTE would run real-mode machine code: "Advanced feature
- * unavailable".
+ * CALL ABSOLUTE's machine code is carried out by CPU86.C, an 8086 in C,
+ * on this same megabyte: a far call to the DEF SEG segment with DS, ES
+ * and SS on DGROUP and each argument's offset there on the stack, as
+ * QBasic makes it.  Its IN and OUT are INP's and OUT's, and the one
+ * interrupt it can call is the mouse driver's (MOUSE.C); any other stops
+ * the program with "Advanced feature unavailable".
  */
 #include "qb.h"
+#include "cpu86.h"
 
 #define DGROUP      0x1000
 #define SEG_FIRST   0x2000
@@ -68,6 +73,10 @@ static uint16_t def_seg = DGROUP;
    type keys into it, and con_poll_keys takes them */
 static uint8_t kb_area[0x100];
 
+/* CALL ABSOLUTE's stack and the arguments it had to copy, while a call
+   is under way (and after one Ctrl+Break ended, until the next) */
+static uint8_t *abs_work;
+
 /* VARPTR$'s handles: the variables named so far */
 #define MAX_VPS     256
 static struct {
@@ -99,6 +108,8 @@ int       con_bda_byte( uint32_t off );
 
 void mem_reset_segs( void )
 {
+    xfree( abs_work );
+    abs_work = NULL;
     mem_set( kb_area, 0, sizeof( kb_area ) );
     kb_area[0x1A] = kb_area[0x1C] = kb_area[0x80] = 0x1E;
     kb_area[0x82] = 0x3E;
@@ -724,6 +735,18 @@ static int desc_poke( STR **slot, unsigned int part, unsigned int val )
     return text_set_len( slot, len ) ? 0 : E_OUT_OF_STRSPACE;
 }
 
+/* a byte of a region: -1 for no memory (desc_peek) */
+static int region_read( const REGION *r, uint32_t lin )
+{
+    uint8_t *at = r->base + (lin - r->lin);
+    STR **slot;
+
+    if ( touches( r, at, at + 1, &slot ) == TO_STR ) {
+        return desc_peek( slot, (unsigned int)(at - (uint8_t *)slot) );
+    }
+    return *at;
+}
+
 /* a byte of the program's first megabyte: 0 where nothing is, -1 for no
    memory (desc_peek) */
 static int mem_read( uint32_t lin )
@@ -734,12 +757,7 @@ static int mem_read( uint32_t lin )
 
     r = region_at( lin );
     if ( r != NULL ) {
-        uint8_t *at = r->base + (lin - r->lin);
-        STR **slot;
-        if ( touches( r, at, at + 1, &slot ) == TO_STR ) {
-            return desc_peek( slot, (unsigned int)(at - (uint8_t *)slot) );
-        }
-        return *at;
+        return region_read( r, lin );
     }
     if ( lin >= 0xB8000UL && lin < 0xC0000UL && mode == 0 ) {
         uint32_t at = lin - 0xB8000UL, page_size = (uint32_t)con_rows() * (uint32_t)con_cols() * 2;
@@ -1112,10 +1130,193 @@ void rtf_BLOAD( void )
     qs_release( POP_STR() );
 }
 
+/* ------------------------------------------------------------------ */
+/* CALL ABSOLUTE                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The machine code is entered as QBasic enters it: a far call to the
+ * offset in the DEF SEG segment, with DS, ES and SS on DGROUP and on the
+ * stack each argument's offset in DGROUP, the first one pushed first.
+ * The code ends with a far return that takes its arguments off.
+ *
+ * AN ARGUMENT IS A VARIABLE'S OWN BYTES where the variable is in DGROUP
+ * (address_of says), so what the code stores there is stored in the
+ * variable.  One that is not - an element of a numeric array, which has
+ * a segment of its own - is copied into DGROUP for the call and copied
+ * back after, which is what QBasic does with an array's element.  The
+ * copies and the code's stack are one block, given a clear place in
+ * DGROUP for the length of the call.
+ */
+#define ABS_STACK   1024        /* bytes of stack */
+
+/* a clear place in DGROUP for "size" bytes - in the room, else where
+   SADD's strings go - or 0 */
+static uint32_t dgroup_fit( uint32_t size )
+{
+    uint32_t lin = room_fit( size ), low = sadd_low(), off;
+
+    if ( lin != 0 || size > 0x10000UL - low ) {
+        return lin;
+    }
+    for ( off = (0x10000UL - size) & ~15UL; off >= low; off -= 16 ) {
+        lin = (uint32_t)DGROUP * 16 + off;
+        if ( lin_clear( lin, size ) ) {
+            return lin;
+        }
+    }
+    return 0;
+}
+
+static void abs_done( void )
+{
+    int i;
+
+    for ( i = 0; i < nregions; i++ ) {
+        if ( regions[i].base == abs_work && regions[i].slot == NULL ) {
+            region_drop( i );
+            break;
+        }
+    }
+    xfree( abs_work );
+    abs_work = NULL;
+}
+
 void rtf_CALLABS( void )
 {
-    (void)POP_L();
-    vm_error( E_ADVANCED );
+    uint8_t *addr[ABS_MAXARGS];
+    uint32_t size[ABS_MAXARGS], at[ABS_MAXARGS];
+    uint8_t copied[ABS_MAXARGS];
+    int32_t total = POP_L(), start;
+    uint32_t copies = 0, lin, base, off, top;
+    uint16_t seg;
+    CPU86 cpu;
+    int count, i, rc;
+
+    if ( total <= 0 || total > ABS_MAXARGS + 1 ) {
+        vm_error( E_ADVANCED );                 /* (a program made into an .EXE before machine code ran) */
+    }
+    count = (int)total - 1;
+    start = POP_L();
+    for ( i = count; i-- > 0; ) {
+        size[i] = (uint32_t)POP_L();
+        addr[i] = (uint8_t *)POP_A();
+    }
+    if ( start < -32768L || start > 65535L ) {
+        vm_error( E_OVERFLOW );                 /* an offset is a word */
+    }
+    if ( abs_work != NULL ) {
+        abs_done();                             /* the last call never came back: Ctrl+Break */
+    }
+    for ( i = 0; i < count; i++ ) {
+        int is_string = (size[i] & ABS_STRING) != 0;
+        size[i] &= 0xFFFFUL;
+        register_array_of( addr[i] );
+        address_of( addr[i], &seg, &off );
+        copied[i] = (uint8_t)(seg != DGROUP || off + size[i] > 0x10000UL);
+        at[i] = off;
+        if ( copied[i] ) {
+            if ( is_string ) {
+                vm_error( E_OUT_OF_MEMORY );    /* a descriptor has no meaning as a copy */
+            }
+            copies += (size[i] + 1) & ~1UL;
+        }
+    }
+    abs_work = (uint8_t *)try_alloc( ABS_STACK + copies );
+    lin = abs_work != NULL ? dgroup_fit( ABS_STACK + copies ) : 0;
+    if ( lin == 0 ) {
+        xfree( abs_work );
+        abs_work = NULL;
+        vm_error( E_OUT_OF_MEMORY );
+    }
+    region_for( abs_work, ABS_STACK + copies, lin, NULL, 0 );
+    base = lin - (uint32_t)DGROUP * 16;
+    top = ABS_STACK;
+    copies = 0;
+    for ( i = 0; i < count; i++ ) {
+        if ( copied[i] ) {
+            at[i] = base + ABS_STACK + copies;
+            mem_cpy( abs_work + ABS_STACK + copies, addr[i], size[i] );
+            copies += (size[i] + 1) & ~1UL;
+        }
+        top -= 2;
+        abs_work[top] = (uint8_t)at[i];
+        abs_work[top + 1] = (uint8_t)(at[i] >> 8);
+    }
+    top -= 4;
+    abs_work[top] = (uint8_t)CPU_STOP_OFF;
+    abs_work[top + 1] = (uint8_t)(CPU_STOP_OFF >> 8);
+    abs_work[top + 2] = (uint8_t)CPU_STOP_SEG;
+    abs_work[top + 3] = (uint8_t)(CPU_STOP_SEG >> 8);
+    mem_set( &cpu, 0, sizeof( cpu ) );
+    cpu.seg[S_ES] = cpu.seg[S_SS] = cpu.seg[S_DS] = DGROUP;
+    cpu.seg[S_CS] = def_seg;
+    cpu.ip = (uint16_t)start;
+    cpu.reg[R_SP] = (uint16_t)(base + top);
+    cpu.flags = CPU_FLAGS;
+    rc = cpu86_run( &cpu );
+    if ( rc == 0 ) {
+        copies = 0;
+        for ( i = 0; i < count; i++ ) {
+            if ( copied[i] ) {
+                mem_cpy( addr[i], abs_work + ABS_STACK + copies, size[i] );
+                copies += (size[i] + 1) & ~1UL;
+            }
+        }
+    }
+    abs_done();
+    if ( rc != 0 ) {
+        vm_error( rc );
+    }
+}
+
+/* the megabyte as the machine code finds it: PEEK's and POKE's */
+int mach_peek( uint32_t lin )
+{
+    return mem_read( lin );
+}
+
+int mach_poke( uint32_t lin, int val )
+{
+    return mem_write( lin, val );
+}
+
+/* a byte of the code itself.  Only the program's own memory is run:
+   nothing else in this megabyte is real, and the ROM's code would want
+   the hardware (-2). */
+int mach_code( uint32_t lin )
+{
+    REGION *r = region_at( lin );
+
+    return r != NULL ? region_read( r, lin ) : -2;
+}
+
+/* an interrupt the code calls: the mouse driver's; a divide error is
+   the processor's own */
+int mach_int( unsigned int vector, CPU86 *cpu )
+{
+    switch ( vector ) {
+    case 0x00: return E_DIV_ZERO;
+    case 0x33: return mou_int33( cpu );
+    }
+    return E_ADVANCED;
+}
+
+/* code that runs long: the keys are looked at - Ctrl+Break stops the
+   program from there - the music plays on, and what the code has drawn
+   is shown, as between BASIC's statements */
+void mach_breathe( void )
+{
+    static uint32_t last_flush;
+    uint32_t now;
+
+    con_poll_keys();
+    snd_service();
+    now = sys_hundredths();
+    if ( now - last_flush >= 5 || now < last_flush ) {
+        last_flush = now;
+        con_flush();
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1157,6 +1358,33 @@ static int port_read( uint32_t port )
     return (int)(port_in( port ) & 0xFF);
 }
 
+static void port_write( uint32_t port, int val )
+{
+    switch ( port ) {
+    case 0x60:
+    case 0x64:
+    case 0x92:
+        return;                                 /* the keyboard controller and A20 are not the program's */
+    case 0x3C7:
+        dac_read_index = val;
+        dac_part = 0;
+        return;
+    case 0x3C8:
+        dac_write_index = val;
+        dac_part = 0;
+        return;
+    case 0x3C9:
+        dac_value[dac_part++] = (uint8_t)(val & 63);
+        if ( dac_part == 3 ) {
+            gfx_dac_write( dac_write_index, dac_value );
+            dac_part = 0;
+            dac_write_index = (dac_write_index + 1) & 255;
+        }
+        return;
+    }
+    port_out( port, (uint32_t)val );
+}
+
 void rtf_INP( void )
 {
     int32_t port = POP_L();
@@ -1174,29 +1402,18 @@ void rtf_OUT( void )
     if ( port < 0 || port > 65535L || val < 0 || val > 255 ) {
         vm_error( E_ILLEGAL_CALL );
     }
-    switch ( port ) {
-    case 0x60:
-    case 0x64:
-    case 0x92:
-        return;                                 /* the keyboard controller and A20 are not the program's */
-    case 0x3C7:
-        dac_read_index = (int)val;
-        dac_part = 0;
-        return;
-    case 0x3C8:
-        dac_write_index = (int)val;
-        dac_part = 0;
-        return;
-    case 0x3C9:
-        dac_value[dac_part++] = (uint8_t)(val & 63);
-        if ( dac_part == 3 ) {
-            gfx_dac_write( dac_write_index, dac_value );
-            dac_part = 0;
-            dac_write_index = (dac_write_index + 1) & 255;
-        }
-        return;
-    }
-    port_out( (uint32_t)port, (uint32_t)val );
+    port_write( (uint32_t)port, (int)val );
+}
+
+/* machine code's IN and OUT: the same ports, a byte at a time */
+int mach_port_in( uint32_t port )
+{
+    return port_read( port );
+}
+
+void mach_port_out( uint32_t port, int val )
+{
+    port_write( port, val );
 }
 
 /* WAIT port, and [, xor]: until (INP(port) XOR xor) AND and is not 0 */

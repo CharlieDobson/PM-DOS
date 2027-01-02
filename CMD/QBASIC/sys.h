@@ -66,6 +66,14 @@ void  __cdecl vid_fill( uint32_t selector, uint32_t offset, uint32_t value, unsi
 void  __cdecl port_out( uint32_t port, uint32_t value );
 uint32_t   __cdecl port_in( uint32_t port );
 
+/* INT 33h for a BASIC program's machine code (MOUSE.C): the registers
+   as the 16-bit driver takes them, and the block ES:DX points at for the
+   calls that have one (NULL: DX is a number, and comes back as one) */
+typedef struct {
+    uint16_t ax, bx, cx, dx, si, di;
+} MREGS;
+void  sys_mouse_call( MREGS *regs, void *block );
+
 /* the time */
 void     sys_date( int *year, int *month, int *day );
 void     sys_time( int *hour, int *minute, int *second, int *hundredth );

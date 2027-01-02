@@ -65,6 +65,13 @@ MSB_NATIVE      EQU     2               ; ...or a native program's
 MS_VERSION      EQU     0820h           ; what 24h says: Microsoft's 8.20
 MS_MAXFN        EQU     33h             ; the table below covers 00h-32h
 
+MS_WHEELAPI     EQU     574Dh           ; 11h's answer, "WM": the wheel calls
+                                        ; are here (see THE WHEEL)
+MS_WBOXES       EQU     4               ; programs in a box that can have
+                                        ; asked for the wheel at one time
+MS_WMAXTOK      EQU     32              ; native programs: a bit each in a
+                                        ; dword, by token
+
 ;=====================================================================
 ; Data first, for the reason CONSOLE.INC gives: wasm fixes a symbol's
 ; type at its first mention.  Nothing falls into it - KEYBD.INC ends in
@@ -125,7 +132,9 @@ MS_STATELEN     EQU     $ - ms_state
 
 ;--- the hardware ----------------------------------------------------
 ms_hw           db      MS_NONE
-ms_nbtn         db      2
+ms_nbtn         db      2               ; what the PS/2 or the serial mouse
+                                        ; said of its buttons - ms_buttons
+ms_usbmouse     db      0               ; a USB mouse has been plugged in
 ms_irq          db      0
 ms_off          db      0               ; 1Fh: disabled
 ms_probing      db      0               ; talking to the mouse: its bytes
@@ -142,6 +151,21 @@ ms_pend         dw      0               ; conditions since a handler ran
 ms_oldpos       dd      0               ; X and Y before a movement
 ms_bytesin      dd      0               ; PS/2 bytes received, ever
 ms_busyown      dd      0               ; whose handler is running
+
+;--- the wheel - see THE WHEEL ----------------------------------------
+ms_haswheel     db      0               ; MSW_*: the mice that have one
+ms_pktlen       db      3               ; bytes in a PS/2 packet: 4 when
+                                        ; the mouse sends its wheel
+ms_wprogs       db      0               ; programs in the two lists below
+ms_wrover       db      0               ; the box's entry that gives way next
+ms_wcnt         dd      0               ; notches since 03h, 05h or 06h last
+                                        ; took them...
+ms_wevt         dd      0               ; ...and since a handler was called
+ms_wx           dw      0               ; where the pointer was at the last
+ms_wy           dw      0               ; notch
+ms_wnat         dd      0               ; native programs that asked 11h: the
+                                        ; bit their token numbers
+ms_wbox         dd      MS_WBOXES dup(0)        ; and a box's, by token
 
 ;--- what the DOS side told us ---------------------------------------
 ms_seg          dd      0               ; the stub below 1MB, 0 = none
@@ -497,8 +521,11 @@ mps_reset:
         mov     edi,PLM_ID
         call    ms_plog
 
-        mov     byte ptr [plog+PLM_STAGE],'E'
+        mov     byte ptr [plog+PLM_STAGE],'Z'
         mov     byte ptr [ms_nbtn],2
+        call    ms_ps2wheel             ; its wheel, if it has one
+
+        mov     byte ptr [plog+PLM_STAGE],'E'
         mov     al,0F4h                 ; and start sending
         call    ms_auxcmd
         mov     ah,80h
@@ -524,6 +551,90 @@ mps_yes:
 ms_resets       db      0
 ms_lastrx       db      0               ; the last byte ms_auxcmd read...
 ms_gotrx        db      0               ; ...if it read one
+
+;---------------------------------------------------------------------
+; ms_ps2wheel - ask a PS/2 mouse whether it has a wheel, and have it
+;               send the wheel if it does.  All registers kept.
+;
+; A mouse with a wheel starts as a mouse without one: three bytes a
+; packet and 00h for its ID, so that a driver that never heard of a
+; wheel gets what it expects.  The sample rate set to 200, then 100,
+; then 80 - three settings in a row that no driver has a reason to
+; make - is how it is asked.  A mouse with a wheel answers the ID
+; command with 03h from then on and adds a fourth byte to every packet:
+; how far the wheel turned.  A plain mouse sets its rate three times
+; and still says 00h.
+;
+; The rate goes back to 100 a second, which is what a reset leaves.
+; WHATEVER GOES WRONG HERE LEAVES A THREE-BYTE MOUSE, which is what
+; there was before anybody asked: the mouse was already found.
+;---------------------------------------------------------------------
+ms_ps2wheel:
+        push    eax
+        push    ecx
+        mov     byte ptr [ms_pktlen],3
+        and     byte ptr [ms_haswheel],NOT MSW_PS2
+        mov     byte ptr [plog+PLM_WHEEL],0FFh  ; asked, and no answer yet
+        mov     al,200
+        call    ms_ps2rate
+        jc      mpw_rate
+        mov     al,100
+        call    ms_ps2rate
+        jc      mpw_rate
+        mov     al,80
+        call    ms_ps2rate
+        jc      mpw_rate
+        mov     al,0F2h                 ; and what are you now?
+        call    ms_auxcmd
+        jc      mpw_rate
+        mov     ecx,MS_IDTICKS
+        call    ms_auxread
+        jc      mpw_rate
+        mov     byte ptr [plog+PLM_WHEEL],al
+        cmp     al,03h
+        jne     mpw_rate
+        mov     byte ptr [ms_pktlen],4
+        or      byte ptr [ms_haswheel],MSW_PS2
+mpw_rate:
+        mov     al,100
+        call    ms_ps2rate
+        pop     ecx
+        pop     eax
+        ret
+
+;--- ms_ps2plain - a mouse that sends its wheel, made one that does not:
+;--- a reset, its self-test and its ID, as ms_ps2start asks for them.
+;--- Nothing is insisted on - the caller tells the mouse to stop sending
+;--- next, whatever it answered here.  All registers kept.
+ms_ps2plain:
+        push    eax
+        push    ecx
+        call    ms_auxdrain
+        mov     al,0FFh
+        call    ms_auxcmd
+        jc      mpp_out
+        mov     ecx,MS_BATTICKS
+        call    ms_auxread
+        jc      mpp_out
+        mov     ecx,MS_IDTICKS
+        call    ms_auxread
+mpp_out:
+        mov     byte ptr [ms_pktlen],3
+        pop     ecx
+        pop     eax
+        ret
+
+;--- ms_ps2rate - AL = reports a second: F3h and the number, each of
+;--- them acknowledged.  CF if the mouse did not take it.  EAX is used.
+ms_ps2rate:
+        push    eax
+        mov     al,0F3h
+        call    ms_auxcmd
+        pop     eax
+        jc      mpr_out
+        call    ms_auxcmd
+mpr_out:
+        ret
 
 ;--- ms_plog - AL = a byte that was read unless CF is set, AH = its bit
 ;--- in PLM_SEEN, EDI = its place in the log.  Everything kept, the
@@ -872,7 +983,9 @@ imo_out:
 ; Three bytes: buttons and signs, X, Y.  Bit 3 of the first is always
 ; set, and it is the only way to find the start of a packet after a
 ; byte has been lost; a pause of a tick or more starts a new one too,
-; because a mouse sends a packet's three bytes together.
+; because a mouse sends a packet's three bytes together.  A mouse that
+; was asked for its wheel (ms_ps2wheel) sends a fourth: the notches the
+; wheel turned, signed, toward the hand positive.
 ;---------------------------------------------------------------------
 ms_ps2byte:
         inc     dword ptr [ms_bytesin]
@@ -897,10 +1010,15 @@ mpb_store:
         mov     byte ptr [ms_pkt+ebx],al
         inc     ebx
         mov     byte ptr [ms_pktn],bl
-        cmp     ebx,3
+        cmp     bl,byte ptr [ms_pktlen]
         jb      mpb_out
         mov     byte ptr [ms_pktn],0
 
+        cmp     byte ptr [ms_pktlen],4
+        jb      mpb_nowheel
+        movsx   eax,byte ptr [ms_pkt+3]
+        call    ms_wheel
+mpb_nowheel:
         movzx   ebx,byte ptr [ms_pkt]
         movzx   ecx,byte ptr [ms_pkt+1]
         movzx   edx,byte ptr [ms_pkt+2]
@@ -1417,6 +1535,280 @@ mmo_nobtn:
 mmo_out:
         ret
 
+;=====================================================================
+; THE WHEEL.
+;
+; Microsoft's INT 33h has no wheel in it: the wheel came after MS-DOS.
+; What DOS programs use for one is the interface the CuteMouse driver
+; added, which other drivers and emulators then took up, and it is what
+; is answered here:
+;
+;   11h        AX = 574Dh ("WM"): the wheel calls are here.  CX bit 0
+;              set: the mouse has a wheel.
+;   03h        BH = notches turned since the wheel was last asked
+;              about, a signed byte, toward the hand positive.
+;   05h, 06h   with BX = FFFFh: AL = the buttons, AH = the notches as a
+;              byte, BX = the notches as a word, CX, DX = where the
+;              pointer was at the last one.  With a button in BX, AH =
+;              the notches as well, and they are left to be asked for.
+;   0Ch, 14h   condition 80h: the wheel turned.  A handler is called
+;              with the notches since its last call in BH.
+;
+; Each of 03h and 05h/06h with FFFFh empties the count it reports.
+;
+; ONLY A PROGRAM THAT HAS ASKED 11h IS TOLD ANY OF IT.  A program
+; written before there were wheels reads all of BX for its buttons,
+; and to it a BH that is not zero is a button it never heard of, or a
+; comparison with 1 that is no longer true.  So 11h is what says "this
+; program knows", it is remembered against the program that asked
+; (ms_wnat, ms_wbox - the tokens that say whose a handler is), and it
+; holds until that program ends (ms_exit).  A reset does not take it
+; away: a program resets the driver again whenever it comes back from
+; running another, and has no reason to think that it must then ask
+; 11h again.  For everybody else BH stays zero, condition 80h never
+; arrives and FFFFh is the button that does not exist, exactly as
+; before.
+;
+; The 18h handlers cannot ask for the wheel: in their masks 80h is the
+; Alt key.
+;
+; WHERE THE NOTCHES COME FROM.  A PS/2 mouse that answered ms_ps2wheel
+; sends them as a fourth byte.  A USB mouse sends them as the fourth
+; byte of its report, if its reports are that long (usbhid_mouse).  A
+; serial mouse of Microsoft's kind has no wheel.
+;=====================================================================
+
+;---------------------------------------------------------------------
+; ms_wheel - the wheel turned EAX notches, toward the hand positive.
+;            Interrupts off.  All registers kept.
+;
+; With no program running that knows the wheel nothing is counted, so
+; that one that starts later is not told about turns made before it.
+;---------------------------------------------------------------------
+ms_wheel:
+        or      eax,eax
+        jz      mwh_out
+        cmp     byte ptr [ms_off],0
+        jne     mwh_out
+        cmp     byte ptr [ms_wprogs],0
+        je      mwh_out
+        push    eax
+        push    edi
+        mov     edi,OFFSET ms_wcnt
+        call    ms_wadd
+        mov     edi,OFFSET ms_wevt
+        call    ms_wadd
+        mov     ax,word ptr [ms_x]
+        mov     word ptr [ms_wx],ax
+        mov     ax,word ptr [ms_y]
+        mov     word ptr [ms_wy],ax
+        mov     byte ptr [ms_wake],1
+        ; and the handler's condition, when the handler is one that a
+        ; program that knows the wheel put there and asked it of
+        test    word ptr [ms_evmask],80h
+        jz      mwh_done
+        mov     eax,dword ptr [ms_evown]
+        call    ms_wheelq
+        jc      mwh_done
+        or      word ptr [ms_pend],80h
+mwh_done:
+        pop     edi
+        pop     eax
+mwh_out:
+        ret
+
+;--- ms_wadd - EDI -> one of the two counts, EAX = notches to add to it.
+;--- A count stops at what a word holds, either way, instead of going
+;--- round.  Everything kept.
+ms_wadd:
+        push    edx
+        mov     edx,dword ptr [edi]
+        add     edx,eax
+        cmp     edx,32767
+        jle     mwa_hi
+        mov     edx,32767
+mwa_hi:
+        cmp     edx,-32767
+        jge     mwa_lo
+        mov     edx,-32767
+mwa_lo:
+        mov     dword ptr [edi],edx
+        pop     edx
+        ret
+
+;--- ms_wbyte - EDX = a count -> DL = the count as the signed byte BH or
+;--- AH carries, stopped at 127 either way
+ms_wbyte:
+        cmp     edx,127
+        jle     mwy_hi
+        mov     edx,127
+mwy_hi:
+        cmp     edx,-127
+        jge     mwy_lo
+        mov     edx,-127
+mwy_lo:
+        ret
+
+;---------------------------------------------------------------------
+; ms_wheelq - EAX = a program's token.  CF clear if that program has
+;             asked 11h, set if it has not.  Everything else kept.
+;---------------------------------------------------------------------
+ms_wheelq:
+        cmp     eax,MSTOK_BOX
+        jae     mwq_box
+        cmp     eax,MS_WMAXTOK
+        jae     mwq_no
+        bt      dword ptr [ms_wnat],eax
+        cmc
+        ret
+mwq_box:
+        push    ecx
+        xor     ecx,ecx
+mwq_lp:
+        cmp     dword ptr [ms_wbox+ecx*4],eax
+        je      mwq_yes
+        inc     ecx
+        cmp     ecx,MS_WBOXES
+        jb      mwq_lp
+        pop     ecx
+mwq_no:
+        stc
+        ret
+mwq_yes:
+        pop     ecx
+        clc
+        ret
+
+;---------------------------------------------------------------------
+; ms_wheeladd - EAX = the token of a program that asks 11h.  CF if it
+;               cannot be remembered: the kernel's own token (nothing
+;               asks with it) or a native program nested deeper than
+;               there are bits.  That program is then told there is
+;               no wheel, which is true of what it will be given.
+;               Everything else kept.
+;
+; A FIFTH PROGRAM IN A BOX TAKES THE PLACE OF ONE OF THE FOUR, each in
+; its turn.  A program that stays resident is never ended (ms_exit), so
+; its entry is never given back, and four of those would otherwise be
+; the last programs in a box that were ever told about the wheel.  The
+; one that gives way reads zero for the wheel from then on.
+;---------------------------------------------------------------------
+ms_wheeladd:
+        call    ms_wheelq
+        jnc     mwd_ret                 ; it has asked before
+        or      eax,eax
+        jz      mwd_full
+        cmp     eax,MSTOK_BOX
+        jae     mwd_box
+        cmp     eax,MS_WMAXTOK
+        jae     mwd_full
+        bts     dword ptr [ms_wnat],eax
+        jmp     short mwd_added
+mwd_box:
+        push    ecx
+        xor     ecx,ecx
+mwd_lp:
+        cmp     dword ptr [ms_wbox+ecx*4],0
+        je      mwd_put
+        inc     ecx
+        cmp     ecx,MS_WBOXES
+        jb      mwd_lp
+        movzx   ecx,byte ptr [ms_wrover]
+        mov     dword ptr [ms_wbox+ecx*4],eax
+        inc     ecx
+        and     ecx,MS_WBOXES - 1
+        mov     byte ptr [ms_wrover],cl
+        pop     ecx
+        clc                             ; one out, one in: as many as before
+        ret
+mwd_full:
+        stc
+        ret
+mwd_put:
+        mov     dword ptr [ms_wbox+ecx*4],eax
+        pop     ecx
+mwd_added:
+        inc     byte ptr [ms_wprogs]
+        clc
+mwd_ret:
+        ret
+
+;---------------------------------------------------------------------
+; ms_wheeldel - EAX = the token of a program that has ended: forgotten,
+;               if it had asked.  Everything kept.  When the last one
+;               goes, what was counted for it goes too.
+;---------------------------------------------------------------------
+ms_wheeldel:
+        pushfd
+        call    ms_wheelq
+        jc      mwl_out
+        cmp     eax,MSTOK_BOX
+        jae     mwl_box
+        btr     dword ptr [ms_wnat],eax
+        jmp     short mwl_gone
+mwl_box:
+        push    ecx
+        xor     ecx,ecx
+mwl_lp:
+        cmp     dword ptr [ms_wbox+ecx*4],eax
+        jne     mwl_next
+        mov     dword ptr [ms_wbox+ecx*4],0
+mwl_next:
+        inc     ecx
+        cmp     ecx,MS_WBOXES
+        jb      mwl_lp
+        pop     ecx
+mwl_gone:
+        dec     byte ptr [ms_wprogs]
+        jnz     mwl_out
+        mov     dword ptr [ms_wcnt],0
+        mov     dword ptr [ms_wevt],0
+        and     word ptr [ms_pend],NOT 80h
+mwl_out:
+        popfd
+        ret
+
+;---------------------------------------------------------------------
+; ms_wask - AL = the buttons, for the program msr_tok names -> AH = the
+;           notches waiting, as a byte, if that program knows the
+;           wheel, and CF clear; CF set and AH as it was if not.  The
+;           count is not emptied: the caller does that, when the call
+;           is one that empties it.
+;---------------------------------------------------------------------
+ms_wask:
+        push    edx
+        mov     edx,eax
+        mov     eax,dword ptr [msr_tok]
+        call    ms_wheelq
+        mov     eax,edx
+        jc      mwk_out
+        mov     edx,dword ptr [ms_wcnt]
+        call    ms_wbyte
+        mov     ah,dl
+        clc
+mwk_out:
+        pop     edx
+        ret
+
+;---------------------------------------------------------------------
+; ms_evbx - EDX = the owner of a handler about to be called -> EAX = BX
+;           for it: the buttons, and in BH the notches since its last
+;           call if the owner knows the wheel.  Empties that count.
+;---------------------------------------------------------------------
+ms_evbx:
+        mov     eax,edx
+        call    ms_wheelq
+        movzx   eax,word ptr [ms_btn]
+        jc      mvb_out
+        push    edx
+        mov     edx,dword ptr [ms_wevt]
+        call    ms_wbyte
+        mov     ah,dl
+        mov     dword ptr [ms_wevt],0
+        pop     edx
+mvb_out:
+        ret
+
 ;--- ms_scale - EAX = mickeys, ESI = a 1Ah speed -> EAX = mickeys * 8
 ;--- * speed, the numerator ms_motion divides by (ratio * 50).  A speed
 ;--- of zero would stop the pointer dead; it is taken as one.
@@ -1509,18 +1901,8 @@ ms_draw:
         ; 10h's region: the first time the pointer is inside it, the
         ; cursor goes off, and it stays off until 01h - which is a hide
         ; the program did not have to make itself.
-        cmp     word ptr [ms_condon],0
-        je      mdw_nocond
-        mov     ax,word ptr [ms_x]
-        cmp     ax,word ptr [ms_cx1]
-        jl      mdw_nocond
-        cmp     ax,word ptr [ms_cx2]
-        jg      mdw_nocond
-        mov     ax,word ptr [ms_y]
-        cmp     ax,word ptr [ms_cy1]
-        jl      mdw_nocond
-        cmp     ax,word ptr [ms_cy2]
-        jg      mdw_nocond
+        call    ms_incond
+        jnc     mdw_nocond
         mov     word ptr [ms_condon],0
         dec     word ptr [ms_vis]
         jmp     short mdw_out
@@ -1553,6 +1935,30 @@ mdw_hw:
         call    ms_hwcur
 mdw_out:
         popad
+        ret
+
+;--- ms_incond - CF set: 10h's region is on and the pointer is inside.
+;--- Keeps every register.
+ms_incond:
+        push    eax
+        cmp     word ptr [ms_condon],0
+        je      mic_no
+        mov     ax,word ptr [ms_x]
+        cmp     ax,word ptr [ms_cx1]
+        jl      mic_no
+        cmp     ax,word ptr [ms_cx2]
+        jg      mic_no
+        mov     ax,word ptr [ms_y]
+        cmp     ax,word ptr [ms_cy1]
+        jl      mic_no
+        cmp     ax,word ptr [ms_cy2]
+        jg      mic_no
+        pop     eax
+        stc
+        ret
+mic_no:
+        pop     eax
+        clc
         ret
 
 ms_undraw:
@@ -1602,6 +2008,39 @@ ms_conhide:
         cli
         inc     dword ptr [ms_excl]
         call    ms_undraw
+        popfd
+        ret
+
+;--- ms_conhide_at - the same for ECX cells at EAX, which is all the
+;--- console is about to touch: a text cursor in another cell stays on
+;--- the screen.  A program that writes its screen many times a second
+;--- would otherwise have a cursor that is off as often as on.  While
+;--- the write lasts the cursor does not go back on (ms_excl), so a
+;--- pointer that moves into the cells waits for ms_conshow.  Keeps
+;--- every register.
+ms_conhide_at:
+        pushfd
+        cli
+        inc     dword ptr [ms_excl]
+        cmp     byte ptr [ms_drawn],MDR_TEXT
+        jne     mha_off                 ; none, the CRTC's, a graphics one
+        push    eax
+        push    ecx
+        shl     ecx,1
+        add     ecx,eax                 ; the first byte past the cells
+        cmp     dword ptr [ms_daddr],eax
+        jb      mha_keep
+        cmp     dword ptr [ms_daddr],ecx
+        jae     mha_keep
+        pop     ecx
+        pop     eax
+mha_off:
+        call    ms_undraw
+        popfd
+        ret
+mha_keep:
+        pop     ecx
+        pop     eax
         popfd
         ret
 
@@ -2120,7 +2559,7 @@ msf_nop:
 ms_ftab:
         dd      msf_00, msf_01, msf_02, msf_03, msf_04, msf_05, msf_06, msf_07
         dd      msf_08, msf_09, msf_0A, msf_0B, msf_0C, msf_0D, msf_0E, msf_0F
-        dd      msf_10, msf_nop, msf_nop, msf_13, msf_14, msf_15, msf_16, msf_17
+        dd      msf_10, msf_11, msf_nop, msf_13, msf_14, msf_15, msf_16, msf_17
         dd      msf_18, msf_19, msf_1A, msf_1B, msf_1C, msf_1D, msf_1E, msf_1F
         dd      msf_20, msf_21, msf_22, msf_23, msf_24, msf_25, msf_26, msf_27
         dd      msf_nop, msf_nop, msf_2A, msf_nop, msf_nop, msf_nop, msf_nop, msf_2F
@@ -2134,7 +2573,8 @@ msf_status:
         cmp     byte ptr [ms_hw],MS_NONE
         je      m00_none
         mov     dword ptr [msr_eax],0FFFFh
-        movzx   eax,byte ptr [ms_nbtn]
+        call    ms_buttons
+        movzx   eax,al
         mov     dword ptr [msr_ebx],eax
         ret
 m00_none:
@@ -2149,6 +2589,37 @@ msf_21:
         cmp     byte ptr [ms_hw],MS_NONE
         jne     msf_status
         mov     dword ptr [msr_eax],21h
+        ret
+
+;---------------------------------------------------------------------
+; ms_buttons - AL = the buttons 00h and 21h answer with.  Nothing else
+;              changed.
+;
+; A WHEEL IS A BUTTON AS WELL.  Pressed down, the wheel is the mouse's
+; middle button, and arrives as one: bit 2 of a PS/2 packet's first
+; byte or of a USB report's, which ms_motion was given from the start.
+; 03h has the button in bit 2 of BX, 05h and 06h count it as button 2,
+; and a handler is told of it with conditions 20h and 40h.
+;
+; So a mouse that has a wheel has three buttons, and says so here.  So
+; has a USB mouse, whose report has a bit for each of three.  A PS/2
+; mouse without a wheel cannot say how many it has and is taken to have
+; Microsoft's two - a third, if the mouse has one, is reported all the
+; same.  A serial mouse said which it was on waking (ms_nbtn).
+;
+; MSW_TEST is not counted: a wheel that a test turned is not a mouse.
+;
+; WHAT THE MIDDLE BUTTON DOES IS THE PROGRAM'S BUSINESS.  Nothing in
+; the driver gives it a meaning.
+;---------------------------------------------------------------------
+ms_buttons:
+        mov     al,3
+        test    byte ptr [ms_haswheel],MSW_PS2 OR MSW_USB
+        jnz     mbn_out
+        cmp     byte ptr [ms_usbmouse],0
+        jne     mbn_out
+        mov     al,byte ptr [ms_nbtn]
+mbn_out:
         ret
 
 ;---------------------------------------------------------------------
@@ -2209,6 +2680,10 @@ ms_softreset:
         rep     stosd
         mov     word ptr [ms_pend],ax
         mov     word ptr [ms_lpen],1
+        mov     dword ptr [ms_wcnt],eax ; the wheel's notches: none yet.  Who
+        mov     dword ptr [ms_wevt],eax ; knows the wheel is not the driver's
+        mov     word ptr [ms_wx],ax     ; state but the programs', and stays
+        mov     word ptr [ms_wy],ax     ; (see THE WHEEL)
         ret
 
 ;--- 01h: show the cursor.  The counter never goes above zero, and this
@@ -2235,9 +2710,14 @@ m02_dec:
 m02_out:
         ret
 
-;--- 03h: BX = buttons, CX, DX = where
+;--- 03h: BX = buttons, CX, DX = where.  For a program that knows the
+;--- wheel, BH = the notches since the wheel was last asked about.
 msf_03:
         movzx   eax,word ptr [ms_btn]
+        call    ms_wask
+        jc      m03_where
+        mov     dword ptr [ms_wcnt],0
+m03_where:
         mov     dword ptr [msr_ebx],eax
         movsx   eax,word ptr [ms_x]
         movsx   edx,word ptr [ms_y]
@@ -2248,7 +2728,15 @@ msf_03:
 
 ;--- ms_gran - EAX, EDX = a position -> as the mode can show it: a whole
 ;--- cell in text, an even X where the virtual X is twice the pixel.
+;--- With no cursor on the screen nothing has looked at the mode since
+;--- the last draw, and a program that hides the cursor, changes the mode
+;--- and draws a pointer of its own would be answered in the old mode's
+;--- steps: so the screen is measured here as a draw would measure it.
 ms_gran:
+        cmp     byte ptr [ms_drawn],0
+        jne     mgr_known
+        call    ms_geom
+mgr_known:
         cmp     byte ptr [ms_gtype],MGT_TEXT
         jne     mgr_gfx
         mov     cl,byte ptr [ms_cshift]
@@ -2275,7 +2763,10 @@ ms_clampmove:
         jmp     ms_draw
 
 ;--- 05h, 06h: BX = a button -> AX = the buttons, BX = presses (or
-;--- releases) since last asked, CX, DX = where the last one was
+;--- releases) since last asked, CX, DX = where the last one was.  For
+;--- a program that knows the wheel AH = the notches waiting, and BX =
+;--- FFFFh asks for the wheel in the button's place: BX = the notches,
+;--- which this empties, CX, DX = where the pointer was at the last.
 msf_05:
         mov     esi,OFFSET ms_pcnt
         jmp     short m056
@@ -2283,8 +2774,13 @@ msf_06:
         mov     esi,OFFSET ms_rcnt
 m056:
         movzx   eax,word ptr [ms_btn]
+        call    ms_wask
         mov     dword ptr [msr_eax],eax
         movzx   ebx,word ptr [msr_ebx]
+        jc      m056_btn                ; no wheel for this program: FFFFh
+        cmp     ebx,0FFFFh              ; is then no button at all
+        je      m056_wheel
+m056_btn:
         cmp     ebx,2
         ja      m056_bad
         movzx   eax,word ptr [esi+ebx*2]
@@ -2298,6 +2794,16 @@ m056:
         ret
 m056_bad:
         mov     dword ptr [msr_ebx],0
+        ret
+m056_wheel:
+        mov     eax,dword ptr [ms_wcnt] ; within a word: ms_wadd
+        mov     dword ptr [msr_ebx],eax
+        mov     dword ptr [ms_wcnt],0
+        movsx   eax,word ptr [ms_wx]
+        movsx   edx,word ptr [ms_wy]
+        call    ms_gran
+        mov     dword ptr [msr_ecx],eax
+        mov     dword ptr [msr_edx],edx
         ret
 
 ;--- 07h, 08h: the ranges, CX to DX, and the pointer pulled inside them
@@ -2369,6 +2875,7 @@ msf_0C:
         mov     eax,dword ptr [msr_tok]
         mov     dword ptr [ms_evown],eax
         mov     word ptr [ms_pend],0
+        mov     dword ptr [ms_wevt],0   ; its notches are counted from now
         ret
 
 ;--- ms_hptr - the handler in ES:DX, as it is kept: seg:off for a box,
@@ -2426,8 +2933,32 @@ m10_y:
         mov     word ptr [ms_cy1],ax
         mov     word ptr [ms_cy2],dx
         mov     word ptr [ms_condon],1
-        call    ms_undraw               ; and at once, if it is in there now
-        jmp     ms_draw
+        ; At once, if the pointer is in there now: ms_draw sees the
+        ; region and counts the hide.  Outside, the cursor stays on the
+        ; screen untouched - a program that calls this around every
+        ; screen write would otherwise make the cursor flicker.
+        call    ms_incond
+        jnc     m10_out
+        call    ms_undraw
+        call    ms_draw
+m10_out:
+        ret
+
+;--- 11h: the wheel.  AX = 574Dh: the wheel calls are here.  CX bit 0
+;--- set: the mouse has a wheel - and the program that asked is one that
+;--- is told about it from now on, until it ends.  See THE WHEEL.
+msf_11:
+        mov     dword ptr [msr_eax],MS_WHEELAPI
+        xor     edx,edx
+        cmp     byte ptr [ms_haswheel],0
+        je      m11_out
+        mov     eax,dword ptr [msr_tok]
+        call    ms_wheeladd
+        jc      m11_out
+        inc     edx
+m11_out:
+        mov     dword ptr [msr_ecx],edx
+        ret
 
 ;--- 13h: the double-speed threshold, DX mickeys a second; 0 is 64
 msf_13:
@@ -2507,6 +3038,15 @@ msf_17:
         jle     m17_vis
         mov     word ptr [ms_vis],0
 m17_vis:
+        ; ...and a ratio is what 0Fh would take: ms_motion divides by it
+        cmp     word ptr [ms_mkx],0
+        jg      m17_mkx
+        mov     word ptr [ms_mkx],8
+m17_mkx:
+        cmp     word ptr [ms_mky],0
+        jg      m17_mky
+        mov     word ptr [ms_mky],16
+m17_mky:
         cmp     word ptr [ms_ctype],1
         jbe     m17_type
         mov     word ptr [ms_ctype],0
@@ -2944,7 +3484,8 @@ msi_none:
 ;---------------------------------------------------------------------
 ; ms_slot - the running native program's slot, out of the descriptor
 ;           r3_setdesc wrote: EDI = its base, ECX = its size.  CF if
-;           there is none.  EAX and ESI are used.
+;           there is none.  EAX and ESI are used.  A slot past 1MB has
+;           its limit in pages.
 ;---------------------------------------------------------------------
 ms_slot:
         mov     esi,GDT_BASE + GDT_IDX_PROGDS * 8
@@ -2960,7 +3501,11 @@ ms_slot:
         and     ecx,0Fh
         shl     ecx,16
         mov     cx,word ptr [esi]
-        inc     ecx                     ; byte granular: the limit + 1
+        inc     ecx                     ; the limit + 1: bytes...
+        test    byte ptr [esi+6],80h
+        jz      msl_bytes
+        shl     ecx,12                  ; ...or pages
+msl_bytes:
         clc
         ret
 msl_no:
@@ -3081,7 +3626,8 @@ mh_event:
         movzx   edi,word ptr [ms_seg]
         shl     edi,4
         mov     dword ptr [edi+MSS_HPTR],ebx
-        mov     ax,word ptr [ms_btn]
+        mov     edx,ecx                 ; whose handler: the wheel is only
+        call    ms_evbx                 ; for a program that knows it
         mov     word ptr [esi+V86C_EBX],ax
         movsx   eax,word ptr [ms_x]
         movsx   edx,word ptr [ms_y]
@@ -3311,7 +3857,8 @@ mrc_try:
         mov     edi,dword ptr [ms_r3blk]
         mov     eax,dword ptr [ms_dcond]
         mov     dword ptr [edi+28],eax          ; EAX
-        movzx   eax,word ptr [ms_btn]
+        mov     edx,dword ptr [ms_dtok]
+        call    ms_evbx
         mov     dword ptr [edi+16],eax          ; EBX
         movsx   eax,word ptr [ms_x]
         movsx   edx,word ptr [ms_y]
@@ -3376,6 +3923,7 @@ ms_exit:
         pushfd
         cli
         pushad
+        call    ms_wheeldel             ; and that it knew the wheel
         cmp     dword ptr [ms_evown],eax
         jne     mx_alt
         mov     word ptr [ms_evmask],0
@@ -3431,9 +3979,14 @@ ms_wakeq:
 ;             wire can be tested from here.
 ;
 ;   BH = 0: BL = buttons, CX = mickeys across, DX = down
-;   BH = 1: CL, CH, DL = a PS/2 packet
+;   BH = 1: CL, CH, DL = a PS/2 packet, and DH its fourth byte when
+;           the mouse is one that sends its wheel
 ;   BH = 2: CL, CH, DL, DH = BL bytes from a serial mouse
-;   BH = 3: CL, CH, DL = a PS/2 packet, THROUGH THE CONTROLLER: each
+;   BH = 4: CL = notches of the wheel, signed, toward the hand
+;           positive - and the machine has a mouse with a wheel from
+;           then on, whatever is plugged in: a test has to be able to
+;           turn a wheel where there is none
+;   BH = 3: CL, CH, DL (and DH) = a PS/2 packet, THROUGH THE CONTROLLER: each
 ;           byte goes into the 8042's output buffer with D3h, which is
 ;           the controller's own "as if the mouse had sent this", and
 ;           arrives the way a real one does - IRQ 12 behind the
@@ -3453,13 +4006,20 @@ ms_inject:
         je      mij_ps2
         cmp     bh,2
         je      mij_ser
+        cmp     bh,4
+        je      mij_wheel
         movsx   ecx,cx
         movsx   edx,dx
         call    ms_motion
         jmp     short mij_out
+mij_wheel:
+        or      byte ptr [ms_haswheel],MSW_TEST
+        movsx   eax,cl
+        call    ms_wheel
+        jmp     short mij_out
 mij_ps2:
         mov     byte ptr [ms_pktn],0
-        mov     esi,3
+        movzx   esi,byte ptr [ms_pktlen]
         jmp     short mij_bytes
 mij_ser:
         movzx   esi,bl
@@ -3500,7 +4060,7 @@ ms_injkbc:
         mov     byte ptr [ms_pktn],0
         shl     edx,16
         mov     dx,cx
-        mov     esi,3
+        movzx   esi,byte ptr [ms_pktlen]
 mik_one:
         cli
         mov     al,KBC_WRAUXOB
@@ -3559,7 +4119,11 @@ mi15_no:
 ;
 ; Down, the mouse is told to stop sending: a mouse byte nobody reads
 ; blocks the keyboard behind it, and nothing down there reads IRQ 12
-; until a mouse driver of its own asks for it.  INT 33h is pointed at
+; until a mouse driver of its own asks for it.  A MOUSE THAT WAS ASKED
+; FOR ITS WHEEL IS RESET INSTEAD, which is the one thing that makes it
+; a three-byte mouse again - and leaves it silent as well.  The driver
+; that takes it down there, Windows' or the BIOS's, counts three bytes
+; to a packet, and a fourth would be the first byte of its next one.  INT 33h is pointed at
 ; the stub's IRET, because the HLT only means anything to the monitor.
 ; Up, the mouse is started again from the beginning - whatever ran
 ; down there may have reprogrammed it - and the cursor, if it was
@@ -3599,6 +4163,10 @@ mpa_downhw:
         jne     mpa_downser
         mov     byte ptr [ms_probing],1
         call    kb_quiet                ; as ms_ps2start
+        cmp     byte ptr [ms_pktlen],4
+        jb      mpa_downstop
+        call    ms_ps2plain
+mpa_downstop:
         mov     al,0F5h                 ; stop reporting
         call    ms_auxcmd
         call    ms_auxdrain

@@ -22,6 +22,11 @@
 # left button, {DRAG r,c} moves with it held, {MOVE r,c} moves without,
 # {CLICK r,c} is a press and a release and {DCLICK r,c} two of them.
 # Rows and columns count from 0, the menu bar being row 0.
+#
+# THE WHEEL is FFh FBh and a signed byte: {WHEEL n} turns it n notches
+# toward the hand (negative: away) where the pointer stands, which
+# {MOVE r,c} says.  The kernel is told (21h/F0h AL=0Bh, BH=4) and the
+# turn read back through INT 33h, as the buttons are.
 use strict; use warnings;
 
 my $out = shift or die "usage: mkedkeys.pl OUTDIR\n";
@@ -65,6 +70,8 @@ sub render {
                 my $times = $what eq 'DCLICK' ? 2 : 1;
                 $bytes .= (mouse(1, $row, $col) . mouse(0, $row, $col)) x $times;
             }
+        } elsif ($script =~ s/^\{WHEEL (-?\d+)\}//) {
+            $bytes .= "\xFF\xFB" . chr($1 & 0xFF);
         } elsif ($script =~ s/^\{([A-Z0-9]+)\+(.)\}//) {
             my ($mod, $ch) = ($1, uc $2);
             if ($mod eq 'CTRL') { $bytes .= chr(ord($ch) & 0x1F) }
@@ -203,6 +210,19 @@ my %scripts = (
     #     Enter would.
     ED17 => '{CLICK 0,3}{CLICK 3,3}{CLICK 9,10}{DUMP}{DCLICK 10,10}{DUMP}{CLICK 0,3}{CLICK 10,3}',
 
+    # 18: the wheel.  ED18.TXT is "line 1" to "line 40".  Two notches
+    #     toward the hand with the pointer on the text: six lines down.
+    #     One away: three back.  Five away: the top, and no further.  A
+    #     second window (Ctrl+F6): a notch with the pointer on the upper
+    #     one and two on the lower - each scrolls alone, and the keys
+    #     stay where they were.  The help box, its text a notch down.
+    #     The Open dialog: the bar in the list under the pointer three
+    #     files down.  Out; nothing was changed, and nothing is asked.
+    ED18 => '{MOVE 10,20}{WHEEL 2}{DUMP}{WHEEL -1}{DUMP}{WHEEL -5}{DUMP}'
+          . '{CTRLF6}{MOVE 4,20}{WHEEL 1}{DUMP}{MOVE 18,20}{WHEEL 2}{DUMP}'
+          . '{F1}{MOVE 10,20}{WHEEL 1}{DUMP}{ESC}'
+          . '{ALT}FO{DUMP}{MOVE 10,10}{WHEEL 1}{DUMP}{ESC}{ALT}FX',
+
     # HELP.EXE reads the same files (HLPTEST names the log).  What
     # DISK\HLPTEST.BAT checks after each is in its comments.
     # HL1: the contents; Tab to the first command and Enter; Alt+B back;
@@ -227,6 +247,11 @@ my %scripts = (
     #      which is nowhere: the screen during the search, a letter (which
     #      does nothing), Esc, and the contents as before
     HL4 => '{ALT}SFzzqqzz{ENTER}{DUMP}c{ESC}{DUMP}{ALT}FX',
+    # HL5: HELP DIR and the wheel: two notches toward the hand, six lines
+    #      down under the frozen lines; one away, three back; five away,
+    #      the top.  F1 in the File menu (the help box) and a notch there.
+    HL5 => '{MOVE 12,20}{WHEEL 2}{DUMP}{WHEEL -1}{DUMP}{WHEEL -5}{DUMP}'
+         . '{ALT}F{F1}{MOVE 12,30}{WHEEL 1}{DUMP}{ENTER}{ESC}{ESC}{ALT}FX',
 );
 
 

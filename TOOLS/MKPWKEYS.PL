@@ -43,6 +43,8 @@
 #   {CLICK r,c}   {PCLICK x,y}      a press and a release
 #   {DCLICK r,c}  {PDCLICK x,y}     two of them: a double click
 #   {RCLICK r,c}  {PRCLICK x,y}     the right button's press and release
+#   {MCLICK r,c}  {PMCLICK x,y}     the middle button's (a program built
+#                                   with DISP_MIDDLE is told of it)
 #   {WHEEL n}                       the wheel, n notches (negative: away)
 #   {WAIT n}                        wait n tenths of a second (at most 255),
 #                                   the program's idle work going on (MPLAY
@@ -109,13 +111,14 @@ sub pixel_mouse { my ($b, $x, $y) = @_; return "\xFF\xFD" . chr($b) . pack('v', 
 
 sub mouse {
     my ($what, $one, $two) = @_;
-    my $pixel = ($what =~ s/^P(?=PRESS|DRAG|RELEASE|MOVE|CLICK|DCLICK|RCLICK)//);
+    my $pixel = ($what =~ s/^P(?=PRESS|DRAG|RELEASE|MOVE|CLICK|DCLICK|RCLICK|MCLICK)//);
     my $at = $pixel ? sub { pixel_mouse($_[0], $one, $two) } : sub { cell_mouse($_[0], $one, $two) };
     return $at->(1) if $what eq 'PRESS' || $what eq 'DRAG';
     return $at->(0) if $what eq 'RELEASE' || $what eq 'MOVE';
     return $at->(1) . $at->(0) if $what eq 'CLICK';
     return ($at->(1) . $at->(0)) x 2 if $what eq 'DCLICK';
     return $at->(2) . $at->(0) if $what eq 'RCLICK';
+    return $at->(4) . $at->(0) if $what eq 'MCLICK';
     die "unknown mouse word $what\n";
 }
 
@@ -153,7 +156,7 @@ sub render {
     my $bytes = '';
     $held = 0;
     while (length $script) {
-        if ($script =~ s/^\{(P?(?:PRESS|RELEASE|DRAG|MOVE|CLICK|DCLICK|RCLICK)) (\d+),(\d+)\}//) {
+        if ($script =~ s/^\{(P?(?:PRESS|RELEASE|DRAG|MOVE|CLICK|DCLICK|RCLICK|MCLICK)) (\d+),(\d+)\}//) {
             $bytes .= mouse($1, $2, $3);
         } elsif ($script =~ s/^\{WHEEL (-?\d+)\}//) {
             $bytes .= "\xFF\xFB" . chr($1 & 0xFF);

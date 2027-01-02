@@ -37,6 +37,16 @@ int      zlib_inflate_mem( const uint8_t *src, uint32_t src_len, uint8_t *dst, u
 uint8_t *zlib_inflate_alloc( const uint8_t *src, uint32_t src_len, uint32_t *out_len, uint32_t max_len );
 
 /*
+ * A zlib stream that may have been cut short, for a reader that can
+ * use what there is of it (a picture shows the rows that came).  1 as
+ * zlib_inflate_mem: the whole stream, checked.  0 otherwise, and then
+ * *dst_len is how many bytes were decoded before the stream ended or
+ * went wrong - every one of them what the stream said, none of them
+ * checked by the sum.
+ */
+int      zlib_inflate_part( const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *dst_len );
+
+/*
  * "len" bytes compressed into a heap block, which the caller xfrees:
  * a raw DEFLATE stream, or with "zlib" not 0 a zlib stream (header
  * and Adler-32).  NULL when there is no memory - what a caller that

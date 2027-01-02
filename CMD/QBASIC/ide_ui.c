@@ -342,6 +342,9 @@ static int menu_run( int key )
             continue;
         }
         if ( key == K_MOUSE ) {
+            if ( mouse.kind == ME_WHEEL ) {
+                continue;                       /* the wheel turns nothing here */
+            }
             index = mouse.row == 0 ? menu_at( mouse.col ) : -1;
             if ( index >= 0 ) {
                 if ( mouse.kind == ME_DOWN || mouse.kind == ME_DOUBLE ) {
@@ -1175,11 +1178,41 @@ static int list_mouse( DLG *dlg, CTL *ctl, int dbl )
     return dbl ? enter_key( dlg ) : 0;
 }
 
+/* the wheel in a dialog: the list under the pointer - or, the pointer on
+   no list, the list that has the focus - moves its bar, WHEEL_LINES
+   entries a notch */
+static void dlg_wheel( DLG *dlg, int index )
+{
+    CTL *ctl;
+    int steps = mouse.wheel * WHEEL_LINES, key = steps < 0 ? K_UP : K_DOWN;
+
+    if ( index < 0 || dlg->ctl[index].type != CT_LIST ) {
+        index = dlg->focus;
+    }
+    ctl = &dlg->ctl[index];
+    if ( ctl->type != CT_LIST ) {
+        return;
+    }
+    if ( steps < 0 ) {
+        steps = -steps;
+    }
+    if ( steps > ctl->count ) {
+        steps = ctl->count;                     /* more than that moves nothing more */
+    }
+    while ( steps-- > 0 ) {
+        list_key( dlg, ctl, key );
+    }
+}
+
 static int dlg_mouse( DLG *dlg, int *armed )
 {
     int index = ctl_at( dlg, mouse.row, mouse.col ), target, was;
     CTL *ctl;
 
+    if ( mouse.kind == ME_WHEEL ) {
+        dlg_wheel( dlg, index );
+        return 0;
+    }
     if ( mouse.kind == ME_UP ) {
         was = *armed;
         *armed = -1;

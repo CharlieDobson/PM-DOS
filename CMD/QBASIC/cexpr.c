@@ -1368,6 +1368,36 @@ static void one_arg( PARAM *param, int parens, int by_value_only )
     simple_addr( scope, off );
 }
 
+/* One argument of CALL ABSOLUTE, as MACH.C's rtf_CALLABS takes it: the
+   address and the size of a variable, or of a hidden variable the value
+   is put in - machine code gets every argument by its address.  A
+   string's size carries ABS_STRING: its four bytes are a descriptor. */
+void c_abs_arg( void )
+{
+    VREF ref;
+    QTYPE type;
+    uint8_t scope;
+    unsigned int off, at = c_here();
+    int save = cc->tp;
+
+    if ( arg_is_variable( 1 ) && c_var( &ref, 0, 0 ) ) {
+        c_addr( &ref );
+        type = ref.type;
+    } else {
+        cc->tp = save;
+        cc->code_len = at;
+        type = c_peek_type();
+        off = c_temp( type, &scope );
+        simple_addr( scope, off );
+        type = expr();
+        mem_set( &ref, 0, sizeof( ref ) );      /* the address is on the stack */
+        ref.type = type;
+        c_store( &ref, type );
+        simple_addr( scope, off );
+    }
+    c_push_l( (int32_t)type_size( type ) | (TKIND( type ) == TY_STR ? ABS_STRING : 0) );
+}
+
 /* the arguments of a call to "proc": in parentheses, or (a CALL-less
    SUB) up to the end of the statement */
 void c_call_args( PROC *proc, int parens )

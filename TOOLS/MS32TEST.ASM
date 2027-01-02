@@ -20,6 +20,8 @@
 ;
 ;   21h/F0h AL = 8 wakes for the mouse when it is asked to
 ;
+;   the wheel, which only a program that has asked 11h is told about
+;
 ;   MS32TEST H    reset, install a handler, show the cursor, and leave
 ;   MS32TEST C    after an H: they went with it
 ;
@@ -49,11 +51,26 @@ INJ     MACRO   btn, mx, my
         int     21h
         ENDM
 
+; the wheel turned, as if the mouse had said so: notches, toward the
+; hand positive
+WHL     MACRO   notches
+        mov     ebx,0400h
+        mov     ecx,notches
+        mov     eax,0F00Bh
+        int     21h
+        ENDM
+
+; By way of the stack, so that either may be in EAX or EBX: loaded one
+; after the other, "EXPECT [h_cs],eax" compared EAX with itself.
 EXPECT     MACRO   got, want
-        mov     eax,got
-        mov     ebx,want
+        push    want
+        push    got
+        pop     eax
+        pop     ebx
         call    chk
         ENDM
+
+WHEEL_ID EQU    03h                     ; a PS/2 mouse's "I send my wheel"
 
 SAY     MACRO   txt
         mov     edx,OFFSET txt
@@ -74,11 +91,27 @@ tail_sp:
 
         SAY     msg_hi
 
+        ; How many buttons a reset should say: three for a mouse with a
+        ; wheel, which pressed down is the middle button, and two for a
+        ; PS/2 mouse without one.  From what the mouse answered at boot
+        ; (the probe log) - not from 11h, which says "a wheel" as soon
+        ; as a test has turned one.
+        mov     edi,OFFSET plogbuf
+        mov     eax,0F115h
+        int     21h
+        jc      btn_known
+        cmp     byte ptr [plogbuf+PLM_HW],MS_PS2
+        jne     btn_known
+        cmp     byte ptr [plogbuf+PLM_WHEEL],WHEEL_ID
+        jne     btn_known
+        mov     dword ptr [nbtn],3
+btn_known:
+
         SAY     t_reset
         MS      0
         mov     esi,ebx
         EXPECT     eax,0FFFFh
-        EXPECT     esi,2
+        EXPECT     esi,[nbtn]
         call    verdict
 
         SAY     t_ver
@@ -296,6 +329,117 @@ tick_done:
         MS      20h
         call    verdict
 
+;--- the wheel --------------------------------------------------------
+; Only a program that has asked 11h is told about the wheel, and what
+; comes before the 11h here checks that a program that has not asked
+; reads what it always read.  The first WHL is also what gives the
+; machine a wheel where there is none.
+        SAY     t_wnot
+        MS      0
+        mov     ecx,320
+        mov     edx,96
+        MS      4
+        WHL     3
+        MS      3
+        EXPECT     ebx,0
+        mov     ebx,0FFFFh
+        MS      5
+        EXPECT     ebx,0                   ; still the button that is not there
+        call    verdict
+
+        SAY     t_w11
+        MS      11h
+        mov     esi,ecx
+        EXPECT     eax,574Dh
+        EXPECT     esi,1
+        MS      3
+        EXPECT     ebx,0                   ; and nothing from before it asked
+        call    verdict
+
+        SAY     t_w03
+        WHL     3
+        MS      3
+        EXPECT     ebx,0300h
+        MS      3
+        EXPECT     ebx,0
+        WHL     -2
+        WHL     -2
+        MS      3
+        EXPECT     ebx,0FC00h
+        WHL     100
+        WHL     100
+        MS      3
+        EXPECT     ebx,7F00h               ; as much as a byte holds
+        MS      3
+        EXPECT     ebx,0
+        call    verdict
+
+        SAY     t_w05
+        WHL     2
+        WHL     1
+        xor     ebx,ebx                 ; a button: the notches ride in AH
+        MS      5                       ; and are left to be asked for
+        EXPECT     eax,0300h
+        mov     ebx,0FFFFh              ; the wheel itself
+        MS      5
+        mov     esi,eax
+        EXPECT     ebx,3
+        EXPECT     esi,0300h
+        EXPECT     ecx,320
+        EXPECT     edx,96
+        WHL     -1
+        mov     ebx,0FFFFh
+        MS      6
+        mov     esi,eax
+        EXPECT     ebx,-1                  ; a negative number, whole
+        EXPECT     esi,0FF00h
+        mov     ebx,0FFFFh
+        MS      6
+        EXPECT     ebx,0
+        call    verdict
+
+        SAY     t_wwake
+        mov     eax,0F008h
+        mov     edx,0300h
+        int     21h
+        WHL     1
+        mov     eax,0F008h
+        mov     edx,0300h
+        int     21h
+        movzx   eax,al
+        mov     [r_wake1],eax
+        MS      3
+        mov     esi,ebx
+        EXPECT     [r_wake1],2
+        EXPECT     esi,0100h
+        call    verdict
+
+        SAY     t_wev
+        mov     ecx,80h
+        mov     edx,OFFSET handler
+        MS      0Ch
+        mov     dword ptr [h_count],0
+        INJ     0, 16, 0                ; not what it asked for
+        EXPECT     [h_count],0
+        WHL     2
+        EXPECT     [h_count],1
+        EXPECT     [h_eax],80h
+        EXPECT     [h_ebx],0200h
+        WHL     -1
+        EXPECT     [h_count],2
+        EXPECT     [h_ebx],0FF00h
+        call    verdict
+
+        SAY     t_wreset
+        WHL     5
+        MS      0
+        MS      3
+        EXPECT     ebx,0
+        WHL     1
+        MS      3
+        EXPECT     ebx,0100h
+        call    verdict
+
         MS      0
         movzx   eax,byte ptr [fails]
         push    eax
@@ -307,6 +451,8 @@ tick_done:
 ;=====================================================================
 run_leave:
         MS      0
+        WHL     0                       ; a wheel, turned or not
+        MS      11h                     ; ...and a program that knows it
         mov     ecx,7Fh
         mov     edx,OFFSET handler
         MS      0Ch
@@ -324,6 +470,12 @@ run_check:
         MS      14h
         EXPECT     ecx,0
         EXPECT     edx,0
+        WHL     3                       ; nobody is left who knows the
+        MS      3                       ; wheel: this one is not told...
+        EXPECT     ebx,0
+        MS      11h
+        MS      3
+        EXPECT     ebx,0                   ; ...and nothing was counted
         call    verdict
         movzx   eax,byte ptr [fails]
         mov     ah,4Ch
@@ -381,7 +533,7 @@ msg_chk     db  ' #$'
 msg_got     db  ' got $'
 msg_want    db  ' want $'
 
-t_reset     db  '  00h reset: EAX 0000FFFFh, two buttons$'
+t_reset     db  '  00h reset: EAX 0000FFFFh, and the buttons$'
 t_ver       db  '  24h version 8.20, and the type$'
 t_centre    db  '  03h after a reset$'
 t_move      db  '  movement$'
@@ -394,6 +546,13 @@ t_mask      db  '  0Ch mask chooses the events$'
 t_swap      db  '  14h swaps the handler out$'
 t_wake      db  '  21h/F0h AL=8 wakes for the mouse when asked$'
 t_off       db  '  1Fh/20h disable and enable$'
+t_wnot      db  '  the wheel: nothing for a program that has not asked$'
+t_w11       db  '  11h: 574Dh, and a wheel$'
+t_w03       db  '  03h notches in BH, emptied by the asking$'
+t_w05       db  '  05h/06h notches in AH, and FFFFh for the wheel$'
+t_wwake     db  '  21h/F0h AL=8 wakes for the wheel$'
+t_wev       db  '  0Ch condition 80h, the notches in BH$'
+t_wreset    db  '  00h empties the count and keeps the asking$'
 t_gone      db  '  MS32TEST H left nothing behind$'
 
 fails       db  0
@@ -404,6 +563,7 @@ h_again     db  0
             db  0,0,0
 miss_got    dd  0
 miss_want   dd  0
+nbtn        dd  2                       ; the buttons a reset should say
 save_esp    dd  0
 statelen    dd  0
 h_count     dd  0
@@ -427,6 +587,7 @@ r_wake1     dd  0
 r_wake2     dd  0
 numbuf      db  12 dup(0)
 statebuf    db  512 dup(0)
+plogbuf     db  PLOG_LEN dup(0)
 
 _MN     ENDS
         END

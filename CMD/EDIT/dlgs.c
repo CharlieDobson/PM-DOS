@@ -1172,10 +1172,11 @@ void dlg_size_window( void )
         } else if ( key == K_MOUSE ) {
             /* the line follows the pointer while the button is down, and
                letting go puts it there */
-            if ( mouse.kind != ME_UP ) {
-                split_at = mouse.row - 1;
-            } else {
+            if ( mouse.kind == ME_UP ) {
                 break;
+            }
+            if ( mouse.kind != ME_WHEEL ) {
+                split_at = mouse.row - 1;
             }
         } else if ( key == K_ENTER || key == K_ESC ) {
             break;
