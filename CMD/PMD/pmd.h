@@ -27,7 +27,7 @@
 #include "sys.h"
 #include "scr.h"
 
-#define PMD_VERSION     "1.00"
+#define PMD_VERSION     "1.0"
 
 /* ------------------------------------------------------------------ */
 /* the colors                                                          */
