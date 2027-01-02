@@ -1312,9 +1312,9 @@ PMWRITE runs on the text screen and on graphics screens of 640 by 480,
 800 by 600, 1024 by 768 and 1280 by 1024.  Display on the View menu
 changes from one to another while the program runs, and the choice is
 remembered in PMWRITE.INI, beside PMWRITE.EXE.  The two largest screen
-sizes need a Super VGA card.  On plain VGA, 640 x 480 and 800 x 600 are
-shown in 16 colors.  The View menu also shows or hides the toolbar, the
-ruler and the status bar.
+sizes need a Super VGA card.  On plain VGA, only 640 x 480 is
+available, in 16 colors.  The View menu also shows or hides the
+toolbar, the ruler and the status bar.
 
 {b}What it opens and saves{p}
 

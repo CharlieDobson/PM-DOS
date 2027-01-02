@@ -54365,3 +54365,15 @@ DISK\HELP.HLP (353,951 -> 354,004), seventeen Setup files (three
 disks still; PING, IPCONFIG and RTL8139 each moved one disk),
 IMAGES\HD16.IMG and HD32.IMG and the VM's two patched in place
 (DOSSHELL.EXE, HELP.HLP, README.TXT).  Nothing committed.
+
+PMWRITE'S HELP: A PLAIN VGA HAS 640 x 480 ONLY (2027-01-02)
+  The sentence put in above said that on plain VGA 640 x 480 and
+800 x 600 are shown in 16 colors.  A plain VGA has no 800 x 600: the
+16-color 800 x 600 screen (BIOS mode 6Ah) is offered only where the
+BIOS lists it, which is a Super VGA card.  Now: "On plain VGA, only
+640 x 480 is available, in 16 colors."  DISK\HELP\21EXTERN.TXT and
+DISK\HELP.HLP (354,004 -> 353,999; the three lines of that paragraph
+are the whole difference).  Delivered 01-02: HELP.HLP, nine Setup
+files, IMAGES\HD16.IMG and HD32.IMG and the VM's two patched in place
+(HELP.HLP, read back and compared; the FAT16 ones check clean).  Not
+booted: the text is the only change.
