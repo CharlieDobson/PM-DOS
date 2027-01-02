@@ -3687,17 +3687,20 @@ dir_dircmd:
 
         mov     esi,OFFSET dir_ecmd
         call    dir_strip4
-        mov     esi,OFFSET dir_ecmd     ; its arguments are kept aside,
-        call    sw_scan                 ; because the command line's scan
-        mov     ebx,eax                 ; is about to overwrite them
-        push    esi
-        push    edi
+
+        ; THE COMMAND LINE'S ARGUMENTS ARE KEPT ASIDE FIRST: its scan has
+        ; already run, and DIRCMD's below clears sw_args before it fills
+        ; them.  Until 2027-01-02 they were saved after DIRCMD's scan, so
+        ; with any DIRCMD set the "D" of "DIR /AD" was gone and it listed
+        ; everything, "/O-N" sorted as /OGN, and a DIRCMD of /AD beat the
+        ; line's /A-D.
         mov     esi,OFFSET sw_args
         mov     edi,OFFSET dir_eargs
         mov     ecx,(26 * SW_ARGMAX) / 4
         rep     movsd
-        pop     edi
-        pop     esi
+        mov     esi,OFFSET dir_ecmd
+        call    sw_scan                 ; sw_args = DIRCMD's arguments now
+        mov     ebx,eax
 
         ; the environment's, minus what it turned off, minus what the
         ; command line mentioned either way
@@ -3710,7 +3713,8 @@ dir_dircmd:
         and     ebx,eax                 ; EBX = what only DIRCMD asked for
         or      [dir_sw],ebx
 
-        ; and those switches' arguments, for the same letters
+        ; and those switches' arguments, for the same letters, join the
+        ; command line's; then the whole merged set goes back in sw_args
         xor     ecx,ecx
 dc_arg:
         cmp     ecx,26
@@ -3721,8 +3725,8 @@ dc_arg:
         mov     esi,ecx
         shl     esi,SW_ARGSH
         mov     edi,esi
-        add     esi,OFFSET dir_eargs
-        add     edi,OFFSET sw_args
+        add     esi,OFFSET sw_args
+        add     edi,OFFSET dir_eargs
         mov     ecx,SW_ARGMAX
         rep     movsb
         pop     ecx
@@ -3730,6 +3734,10 @@ dc_next:
         inc     ecx
         jmp     short dc_arg
 dc_done:
+        mov     esi,OFFSET dir_eargs
+        mov     edi,OFFSET sw_args
+        mov     ecx,(26 * SW_ARGMAX) / 4
+        rep     movsd
         mov     eax,[dir_neg]           ; and last of all, said again: a
         not     eax                     ; "/-x" on the line beats anything
         and     [dir_sw],eax            ; DIRCMD had to say about it
@@ -11425,7 +11433,7 @@ walk_rec    dd  0                       ; ...and whether it goes deeper
 _CMD    ENDS
 _CMDB   SEGMENT
 dir_ecmd    db  144 dup(?)              ; DIRCMD's value, scanned apart
-dir_eargs   db  (26 * SW_ARGMAX) dup(?) ; and the arguments it carried
+dir_eargs   db  (26 * SW_ARGMAX) dup(?) ; the line's arguments, then DIRCMD's merged in
 _CMDB   ENDS
 _CMD    SEGMENT
 dir_lines   dd  0                       ; lines since the last /P pause

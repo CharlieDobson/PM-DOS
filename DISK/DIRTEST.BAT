@@ -52,6 +52,12 @@ ECHO --- DIRCMD=/B /L, then /-B on the line >> %LOG%
 SET DIRCMD=/B /L /ON
 DIR \DT >> %LOG%
 DIR \DT /-B >> %LOG%
+ECHO --- DIRCMD=/-P, then /AD /B on the line: SUB alone >> %LOG%
+SET DIRCMD=/-P
+DIR \DT /AD /B >> %LOG%
+ECHO --- DIRCMD=/AD /B, then /A-D on the line: the line wins >> %LOG%
+SET DIRCMD=/AD /B
+DIR \DT /A-D /ON >> %LOG%
 SET DIRCMD=
 ECHO --- VOL: the drive letter is in it now >> %LOG%
 VOL >> %LOG%

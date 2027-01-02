@@ -53760,3 +53760,46 @@ baselines: BIN\TESTS\HWPROBE.TXT (02:18, one more entry in \TESTS) and
 a new CERULEAN.EXE (02:14, 293,189 -> 297,373 bytes, four clusters
 less free).  Without HWPROBE.TXT, RMFIND matched.  No baseline was
 re-recorded.  NLSTESTS: all matched.
+
+DIR DROPPED WHAT FOLLOWED /A AND /O WHENEVER DIRCMD WAS SET
+(2027-01-02)
+
+Charlie: "PM-DOS's DIR /AD does not show directories only as it
+should, at least no on network drives where I ran it."
+  Not the network.  On the SMB1 peer, with LFN=ON and LFN=OFF and in
+both shells, DIR K:\ /AD listed directories only.  It went wrong once
+DIRCMD held anything at all, on C: as on K:.
+  Defect: dir_dircmd (CMD.ASM) ran sw_scan over DIRCMD after the
+command line's scan, and sw_scan clears sw_args before it fills them.
+The command line's arguments were set aside only after that, so what
+was set aside was DIRCMD's.  Effect: with any DIRCMD, even /-P,
+CMD.EXE's "DIR /AD" was a bare /A and listed everything, "DIR /O-N"
+sorted as /OGN, and a DIRCMD of /AD beat "/A-D" on the line.
+COMMAND.COM was right all along.  There since v0.60.  Fix: the
+command line's arguments are copied aside before DIRCMD is scanned,
+DIRCMD's go in only for the letters the line did not name, and the
+merged set goes back in sw_args.
+  DIRTEST.BAT has two more checks: DIRCMD=/-P with /AD /B on the line
+(SUB alone), and DIRCMD=/AD /B with /A-D on the line (the three
+files).
+  TESTED (QEMU, headless, the SMB1 peer at 10.0.2.2): /AD, /A:D, /A-D,
+/AD /B, /AD /ON and /AD /S on K:\ and C:\, with DIRCMD unset, /-P,
+/ON, /AD and "/O:-NEDSG /AD"; fifteen-letter /A arguments on the line
+and in DIRCMD; /-A over a DIRCMD of /AD.  CMD.EXE now answers as
+COMMAND.COM does.  DIRTEST.BAT: CMD.EXE and COMMAND.COM the same in
+the two new checks; the old CMD.EXE fails both and differs nowhere
+else.  Mirror C:\Temp\pmk\dircmd, whose unchanged build was BIN's
+CMD.EXE byte for byte; CMD.EXE 51,067 -> 51,080.  RUNTESTS -All
+(rtpar): everything matched but RMFIND and RMTEST on the seven main
+rows, as at the last two deliveries: four more entries in \TESTS
+(HWPROBE.TXT, PCITEST.TXT, VBEL.TXT, VBETEST.TXT) and ten fewer free
+clusters.  CMD.EXE is 50 clusters at either size.  No baseline was
+re-recorded.  NLSTESTS: nine rows ok.
+  NOT TESTED: a real server (Windows, Samba, WfW); the SMB1 peer only.
+  DELIVERED: BIN\CMD.EXE; IMAGES\SETUP: DISK1.IMG, SETUPUSB.IMG,
+PMDOSCD.ISO, and CMD.EXE and SETUP.INF in STAGE\ and CD\, with
+CD\PMDOS\CMD.EXE (nothing else moved); HD16.IMG and HD32.IMG in the
+tree and the VM, CMD.EXE and TESTS\DIRTEST.BAT patched in place (the
+VM's old ones kept as .bak-20270102-0317).  Copies of the two HD16s
+ran DIRTEST.BAT from C:\TESTS; a copy of each of the four booted to
+C:\>.  Not committed.
