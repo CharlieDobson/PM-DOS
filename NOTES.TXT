@@ -54377,3 +54377,83 @@ are the whole difference).  Delivered 01-02: HELP.HLP, nine Setup
 files, IMAGES\HD16.IMG and HD32.IMG and the VM's two patched in place
 (HELP.HLP, read back and compared; the FAT16 ones check clean).  Not
 booted: the text is the only change.
+
+
+v0.74 - A WEB BROWSER, THE MOUSE WHEEL AND A CLIPBOARD, AND 256 COLORS
+ON EVERY SUPER VGA CARD (2027-01-02)
+---------------------------------------------------------------------
+
+Charlie: "Everything tested good on real hardware.  Let's tag this
+version and release it as 0.74."  INC\PMVER.INC has said 74 since
+01-01.  This release is everything since v0.73; the entries above have
+the detail and this is the list.
+
+NEW
+  - CERULEAN.EXE, a web browser with its own engine: HTML and CSS,
+    TrueType and WOFF fonts, PNG, GIF, BMP and JPEG pictures, forms,
+    cookies, up to 8 tabs, and https by TCPIP.SYS's TLS 1.3 and 1.2.
+    No scripts are run.  On VGA's 16 colors a page's colors are mixed
+    from the 16.
+  - 256 colors on a Super VGA card whose BIOS has VBE 1.x or no VBE.
+    A PCI card's memory is found on the bus; a VBE 1.x card is drawn
+    in through the BIOS's window; and the Tseng ET4000, Trident 8900,
+    Paradise PVGA1A, Oak OTI-067 and OTI-077 and ATI 28800 are known
+    by the name in their ROM.  Until now only VBE 2.0 with a linear
+    frame buffer gave more than 16 colors.
+  - The mouse wheel and the middle button in the kernel's mouse
+    driver, PS/2 and USB, and the wheel in EDIT, HELP, DOSSHELL and
+    QBASIC.
+  - A clipboard kept by the kernel, for native and for DOS programs.
+  - QBASIC and QBRUN: CALL ABSOLUTE, and with it the mouse in QBasic
+    programs.  CHECKERS.BAS is on the disks.
+  - CACERT.BND holds every root Windows trusts for web sites, 213 of
+    them; it held 27.  TCPIP.SYS runs four TLS connections at a time.
+  - XARC: archives to 4 GB - 1, and the Compress box by keys.
+  - PMD is version 1.0.
+
+CHANGED
+  - PMDOS.386 loads on PM-DOS 0.73 or later, and no longer has to be
+    the release's own.
+  - The boot, help and test diskettes (PMDOS.IMG, PMDOS2.IMG,
+    PMDOS3.IMG and TESTS.IMG) are gone.  PM-DOS starts and installs
+    from the Setup disks, SETUPUSB.IMG and PMDOSCD.ISO.
+  - README: 8MB recommended, 12MB or more for Cerulean.
+  - HELP, README.TXT and DOSSHELL say a Super VGA card is needed for
+    256 colors, not VBE 2.0.
+
+FIXED
+  - An IDE disk that answers for a slave place with no drive in it
+    cost eight seconds at every start (seen on the Cyrix 5x86).
+  - DIR lost the command line's /A and /O letters whenever DIRCMD was
+    set.
+  - TCPIP.SYS did TLS arithmetic in the timer tick with interrupts
+    off, and the network card's receive ring overflowed.
+  - A certificate bundle sent by a program left sockets unchecked
+    until the last part of it had arrived.
+  - XARC read past a buffer for some 7z header folders.
+  - HELP's PATH example showed "c:tils".
+
+NOT IN IT.  WMA, as before.  256 colors on the Tseng ET3000, the ATI
+18800, Video Seven and Headland cards and Trident's 8800.  Threads,
+memory isolation, address spaces and a swap file are a plan in these
+notes; nothing of that plan is built.
+
+THE RELEASE.  The work is commit e978464; this entry and the v0.74 tag
+are "Release 0.74", and main and v0.74 go to GitHub.  BUILD.CMD run on
+a copy of the committed files (C:\Temp\pmk\r074) made the same BIN
+byte for byte but for PMD.EXE, QBASIC.EXE and QBRUN.EXE.  Those three
+link CMD\LIB\D32VID.C and include its header, which the 256-color work
+added to, and were not rebuilt with it.  What was added is calls the
+three do not make, so nothing they do changed, but the compiler's
+output moved: PMD.EXE differed in ten bytes, and QBASIC.EXE came out
+eight bytes shorter.  A second
+build with the seven library files of before that work gave BIN's old
+three byte for byte, which is the proof of the cause.  The three from
+the build of the committed source are delivered: BIN, fifteen Setup
+files, IMAGES\HD16.IMG and HD32.IMG and the VM's two patched in place.
+With them the Setup disks are the scratch build's byte for byte.  On
+a copy of HD16.IMG in 86Box a QBASIC /RUN program, the same program as
+an EXE made with QBRUN, and PMD /S wrote the same output with the old
+three and the new.  RUNTESTS -All: every row matched, and NLSTESTS.
+Charlie's run on real hardware was with the old three.  Left out as
+before: MPLAY's WMA files (.gitignore).
