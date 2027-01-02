@@ -1,6 +1,6 @@
 PM-DOS - Protected Mode DOS, a 32-bit DOS kernel
 ================================================
-Started 2026-08-06.  Version 0.71.
+Started 2026-08-06.  Version 0.74.
 
 DOS4SRC, wherever it is cited below, is Microsoft's MS-DOS 4.0 source,
 released under the MIT License at https://github.com/microsoft/MS-DOS
@@ -53507,3 +53507,28 @@ STEP 4: THE SWAP FILE.
 OPEN.  Nothing Charlie has to decide before step 1.  The wording of
 messages, the F1h and F2h call numbers and the names are settled when
 the code is written.
+
+0.74: THE VERSION (2027-01-01)
+
+INC\PMVER.INC: PMDOS_MINOR 73 -> 74, at Charlie's word: "Bump the
+PM-DOS version to 0.74, commit, and push to GitHub."  Not tagged: the
+tag waits for the release, as 0.73's did.  The kernel's ver_tag, VER,
+SETUP.INF and the Setup screens take the number from there; the Setup
+disks and the CD say version=0.74, and the CD's label is PMDOS_0.74.
+PMDOS.386 loads only on the PM-DOS it was built with, so a 0.73
+PMDOS.386 refuses 0.74.  Line 3 of these notes said 0.71 (0.72 and
+0.73 never changed it); it says 0.74 now.
+  Every file that needs a given PM-DOS still asks for 0.73 (MOUNT,
+FSCONV, NETBEUI.SYS, SMBFS.SYS, TCPIP.SYS, and RMCACHE.SYS through the
+park): none of them needs anything newer, so none was raised.
+  DELIVERED: CMD.EXE, COMMAND.COM, PMDOS.SYS, RMDOS.SYS and PMDOS.386
+rebuilt, the same sizes; the 11 bytes that differ are all 73 -> 74.
+RUNTESTS -All -Update then -All: 139 x 7 and 3 x 2 matched both times;
+re-recorded: PMD on all seven rows ("OS Version: PM-DOS 0.74").
+NLSTESTS: 9 rows matched.  IMAGES: PMDOS.IMG, DISK1-3, SETUPUSB.IMG,
+PMDOSCD.ISO, CD\ and STAGE\; HD16.IMG and HD32.IMG patched in place
+(the five files are in the root of both).  VM: HD16.IMG, HD32.IMG and
+PMDOS.IMG, the old ones kept as .bak-20270101-2053.  The VM's HD32 had
+still held the 12-24 CMD.EXE (50,819 bytes); it has the current one
+now.  Copies of the VM's HD16 and HD32 booted headless: VER and
+COMMAND /C VER say "PM-DOS version 0.74".
