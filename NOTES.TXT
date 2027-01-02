@@ -53605,3 +53605,58 @@ is "c:\utils" now, and no other {u} in the help is a path.  HELP.HLP
 353,171.  Mirror C:\Temp\pmk\v074f: Build OK, only the Setup media
 moved; RUNTESTS -All and NLSTESTS all matched.  Delivered the Setup
 media and HD16/HD32 (tree and VM, .bak-20270102-0144).
+
+EIGHT SECONDS AT "STARTING PM-DOS...": AN EMPTY SLAVE PLACE WAITED ON
+IN FULL (2027-01-02)
+
+Charlie: "I'm trying to track down why there's a several second delay
+between the message "Starting PM-DOS . . . " and it showing "Mouse
+installed on COM1".  A user may think the system hung at startup since
+it can take a full 8 seconds or more (at least on my test 5x86)."
+  Everything between the two lines is pm_entry (IOPM.ASM): the probes
+run with interrupts off until the mouse, so no wait there is timed by
+the clock.  HWPROBE on the 5x86 (BIN\TESTS\HWPROBE.TXT) said which:
+    1F0 s  k     00     50 00 80 80      0000 err 00
+  Defect: the 850MB disk answers the registers of the slave place it
+has no slave in (00h after the select, and the 55h/AAh readback kept),
+goes BSY for a moment when IDENTIFY is written there, and then shows
+neither BSY nor DRQ for good.  A status that is not zero after
+IDENTIFY, with no signature, is stage Q, and stage Q waited for the
+data with ata_waitdrq: ATA_SPIN, 16,777,216 reads of the status
+register.  Effect: about eight seconds of every start on that machine
+between "Starting PM-DOS..." and "Mouse detected on COM1", with
+nothing on the screen.  Fix: stage Q asks with ata_probedrq, the wait
+for a question that may have nobody to answer it, and ata_probedrq
+gives a status with neither BSY nor DRQ in it ATA_IDLETIME - about
+100 ms by the refresh bit in port 61h - started again whenever BSY is
+seen, with ATA_WAKECAP such reads for a board whose bit never moves.
+It used to time only a zero that way and read any other idle status
+for the whole of ATA_PROBESPIN, about a second.  A drive that took the
+command offers DRQ as it lets BSY go, so a drive that is there is
+found as before; the empty place now costs about 0.2 s (stage Q, then
+IDENTIFY PACKET DEVICE at stage k).
+  Charlie offered a line on the screen instead ("Checking IDE
+controller . . . detected PIO3").  Not needed: the wait was for
+nobody, and the start stays one line.
+  The rest of that machine's log has no long wait in it: the PS/2
+reset was answered FEh (no mouse there), the serial search's own
+waits come to about 0.6 s for COM1, the 3C515 was isolated at 20Bh on
+the first read port, and 170h's master place read FFh after the
+select, as the lone-slave fix of 2026-10-31 assumed and had not yet
+seen on hardware.
+  TESTED: mirror C:\Temp\pmk\ataq, whose unchanged build was BIN's
+PMIO.SYS byte for byte; PMIO.SYS 96,414 -> 96,450.  RUNTESTS -All
+(rtpar): everything matched but RMFIND and RMTEST on the seven main
+rows, which differ the same way with the OLD kernel - one more entry
+in \TESTS (HWPROBE.TXT) and six fewer free clusters (CERULEAN.EXE and
+CACERT.BND, delivered 02:14): the baselines are behind BIN, and were
+not re-recorded.  NLSTESTS: nine rows ok.  QEMU with the PM-DOS CD as
+primary slave, secondary master and secondary slave: HWPROBE and DIR
+of the CD the same byte for byte with the old kernel and the new.
+  NOT TESTED: the 5x86.  No emulator here shows the BSY after a
+command to a missing slave, so the fix rests on the log above.
+  DELIVERED: BIN\PMIO.SYS; IMAGES\SETUP: DISK1.IMG, SETUPUSB.IMG,
+PMDOSCD.ISO and PMIO.SYS and SETUP.INF in STAGE\ and CD\ (nothing
+else moved); HD16.IMG and HD32.IMG patched in place in the tree and
+the VM (the VM's old ones kept as .bak-20270102-0234); a copy of each
+of the four booted to C:\>.  Not committed.

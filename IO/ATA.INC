@@ -624,8 +624,19 @@ aid_nosig:
         ; refuses this one is asked the other question before it is
         ; given up on: a disk refuses IDENTIFY PACKET DEVICE at once,
         ; and nothing is lost by having asked
+        ;
+        ; AND THE DATA IS WAITED FOR AS ata_probedrq WAITS, because here
+        ; too there may be nobody.  A disk with no slave behind it
+        ; answers the slave's registers itself, and the Cyrix 5x86's
+        ; 850MB disk goes BSY for a moment when IDENTIFY is written to
+        ; the empty place and then shows neither BSY nor DRQ for good.
+        ; ata_waitdrq read that for the whole of ATA_SPIN: eight seconds
+        ; between "Starting PM-DOS..." and the mouse, with the clock
+        ; stopped (HWPROBE: 1F0 s, stage k, 50 00 80 80).  A disk that
+        ; took the command offers its data as it lets BSY go, so one
+        ; that is there waits no longer than it did
         mov     byte ptr [ata_stage],'Q'
-        call    ata_waitdrq
+        call    ata_probedrq
         jnc     aid_isdisk
         mov     byte ptr [ata_stage],'k'
         call    atapi_ident
@@ -869,45 +880,75 @@ awk_out:
 
 ;---------------------------------------------------------------------
 ; ata_probedrq - ata_waitdrq for a question that may have nobody to
-;                answer it: the same test, given up on sooner, and if
-;                the status register reads zero for as long as
-;                ata_wake waits.  DX = base port.  CF set if no data
-;                was offered.
+;                answer it: the same test, given up on sooner.  DX =
+;                base port.  CF set if no data was offered.  Everything
+;                kept.
+;
+; BSY IS WAITED FOR AND NOTHING ELSE IS.  A device that took the
+; command holds BSY while it works and offers DRQ as it lets BSY go, so
+; a status with neither in it - zero, or what a disk shows in the place
+; of a slave it does not have - is nobody who is going to answer.  That
+; is given ATA_IDLETIME by the refresh bit in port 61h (ata_wake says
+; why the bit) and starts again whenever BSY is seen; a board whose bit
+; never changes is let go after ATA_WAKECAP such reads.  Up to v0.74
+; only a zero was timed, and any other such status was read for the
+; whole of ATA_PROBESPIN, about a second on a 1995 board.
 ;---------------------------------------------------------------------
-ATA_PROBESPIN   EQU     00200000h
+ATA_PROBESPIN   EQU     00200000h       ; reads, all told
+ATA_IDLETIME    EQU     6600            ; changes of the bit with neither
+                                        ; BSY nor DRQ: about 100 ms
 ata_probedrq:
         push    eax
+        push    ebx
         push    ecx
-        mov     ecx,ATA_PROBESPIN
-apq_lp:
         push    edx
+        push    edi
         add     edx,ATA_STATUS
+        mov     ecx,ATA_PROBESPIN
+        mov     ebx,ATA_IDLETIME
+        mov     edi,ATA_WAKECAP
+        in      al,61h
+        and     al,10h
+        mov     ah,al                   ; AH = the refresh bit as last seen
+apq_lp:
         in      al,dx
-        pop     edx
-        or      al,al
-        jnz     apq_live
-        call    ata_wake                ; AL = the status, 0 only if it
-        or      al,al                   ; stayed 0 for the whole wait
-        jz      apq_fail
-apq_live:
         cmp     al,0FFh
         je      apq_fail
         test    al,ATA_ST_BSY
-        jnz     apq_next
+        jnz     apq_busy
         test    al,ATA_ST_ERR OR ATA_ST_DF
         jnz     apq_fail
         test    al,ATA_ST_DRQ
         jnz     apq_ok
+        dec     edi                     ; neither: for how long now?
+        jz      apq_fail
+        in      al,61h
+        and     al,10h
+        cmp     al,ah
+        je      apq_next
+        mov     ah,al
+        dec     ebx
+        jnz     apq_next
+        jmp     short apq_fail
+apq_busy:
+        mov     ebx,ATA_IDLETIME        ; at work: the idle time starts
+        mov     edi,ATA_WAKECAP         ; again
 apq_next:
         dec     ecx
         jnz     apq_lp
 apq_fail:
+        pop     edi
+        pop     edx
         pop     ecx
+        pop     ebx
         pop     eax
         stc
         ret
 apq_ok:
+        pop     edi
+        pop     edx
         pop     ecx
+        pop     ebx
         pop     eax
         clc
         ret
