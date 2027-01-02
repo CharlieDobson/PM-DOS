@@ -53803,3 +53803,97 @@ tree and the VM, CMD.EXE and TESTS\DIRTEST.BAT patched in place (the
 VM's old ones kept as .bak-20270102-0317).  Copies of the two HD16s
 ran DIRTEST.BAT from C:\TESTS; a copy of each of the four booted to
 C:\>.  Not committed.
+
+CACERT.BND: EVERY ROOT TRUSTED FOR WEB SITES, 213 OF THEM (2027-01-02)
+
+Charlie: "Is there a way to update and include all trusted root
+certificates so that sites come up properly?" and then "yes, build it
+with the 213 roots."  CACERT.BND was 27 roots picked by hand; a site
+whose root was not one of them was refused, as shelteringoak.com was
+the same night.
+  - TOOLS\MKCABND.PS1 takes the roots by rule from the Windows Update
+root list (certutil -generateSSTFromWU), so running the script again
+is the whole update.  A root is taken when the list marks it for
+Server Authentication, has not disallowed it (for everything or for
+servers), today is inside its dates, and its key is RSA of up to 4096
+bits or EC on P-256 or P-384.  The list's 545 roots give 213, 249,619
+bytes.  Left out for the key: 2 on P-521 and 7 ML-DSA.  The 27 named
+roots go first, in their old order, so the old file is the start of
+the new one; the rest follow by name.  A named root the rules no
+longer take stops the script.  -Sst reads a list saved earlier.
+  - TCPIP.SYS refused a bundle over 64K and kept the bundle in the TLS
+heap.  The bundle read at load now has a block of the arena of its own
+size, 512K at most (CA_MOST); of a bigger file the certificates in the
+first 512K are used, and that is said.  The heap is left to the
+connections.  MEM /D: TCPIP 1,073,152 -> 1,322,784 bytes.  Conventional
+memory is as it was (613K free).
+  - A bundle a program sends (SOCK_SETCA, WINSOCK.DLL's way) still goes
+in the heap, 64K at most.  Defect: the first chunk freed the bundle in
+force, so until the last chunk came a socket was opened unchecked.
+Effect: a window with no certificate check.  Fix: the bundle read at
+load stays in force until the sent one is whole, and is in force again
+when a sent one is dropped.
+  - The check (CMD\NET\TLS).  Defect: when no root had the issuer's
+name, the last certificate of the chain was tried against every root
+of the right kind and size, in case the name was encoded differently.
+Effect: with 213 roots, up to 117 signature checks for a server whose
+issuer is not in the bundle.  Fix: x509_signer_key_is compares the key
+the certificate names as its signer's (authorityKeyIdentifier) with
+each root's own (subjectKeyIdentifier), and a root that says another
+key is skipped.  A certificate that names no key is tried as before.
+  - WGET has its own TLS and read the bundle into 40K of the program.
+Defect: it asked for the whole file in one read and took the count
+from AX.  Effect: of the new file WGET saw 53,011 bytes, and refused
+five of six test sites.  Fix: the bundle has a block of the file's
+size from the heap, read 16K at a call; 512K at most, as the driver.
+With no memory for the bundle or the handshake WGET says "WGET: not
+enough memory for an https:// address." and fetches nothing; it used
+to say it could not connect.  An https fetch needs about 500K free.
+  - Little memory.  Defect: the TLS heap took the biggest size the
+arena could give, and the cache and the command interpreter take some
+800K after the drivers load.  Effect: with 4 MB the command
+interpreter did not start once TCPIP.SYS was loaded (before this
+change too); with 5 MB and the 250K more, no program would load.  Fix:
+a heap size fits only if 1 MB is free after it (TLS_SPARE; the spare
+is taken and given straight back).  4 MB: no TLS, 227K free, plain
+TCP/IP works.  5 MB: two connections, 358K free (it was four and
+202K).  6 MB and up: all four.
+  Help (TCPIP.SYS, WGET): what the file holds, that a newer one can be
+copied over the old, the memory.
+  TESTED (QEMU, headless):
+  - WGET /V on seven sites, six on roots the old file did not have
+(HARICA, SwissSign, Telekom, D-TRUST, Actalis, SECOM): all verified.
+With the old file HARICA's was refused.
+  - Cerulean, which uses TCPIP.SYS's TLS: harica.gr (an ECDSA chain)
+and swisssign.com load, 36 and 31 parts, none failed; shelteringoak.com
+as before.
+  - three local servers with certificates no root signed (one naming
+its signer's key, two not, RSA 2048 and 4096): refused by Cerulean and
+by WGET, in 0.05 to 1.0 s, no slower than with the old file.
+  - SOCK_SETCA, with a test tool that sends a file as WINSOCK.DLL does:
+the old 27 roots sent, then HARICA's site is refused; a bundle left
+half sent leaves the loaded one in force; 64,292 bytes taken; a file
+over 64K refused and the one before still in force; 40 whole bundles
+and 40 half-sent ones in a row, none refused, then a page loads.
+  - a file of 499,238 bytes loads (TCPIP 1,572,400); of one of 748,857
+the first 512K is used, and both programs say so.
+  - 4, 5, 6 and 8 MB, as above; plain http by WGET on each.
+  NOT TESTED: Windows for Workgroups and WINSOCK.DLL (the driver's
+side of SOCK_SETCA is, by the tool), a real machine, a 486's speed.
+With no bundle loaded by TCPIP.SYS, WINSOCK.DLL cannot send the new
+file: it is over 64K.  Setup puts the file beside TCPIP.SYS, so that
+takes a file moved or deleted by hand.
+  DELIVERED: TOOLS\MKCABND.PS1, DISK\CACERT.BND (27,585 -> 249,619),
+CMD\NET\TLS\X509.C, X509.H, TLSHS.C, CMD\WGET\WGET.C,
+DRV\TCPIP\TCPIP.C, TLSRT.C, DISK\HELP\21EXTERN.TXT, DISK\HELP.HLP
+(353,340 -> 353,951); BIN\TCPIP.SYS (82,932 -> 83,544) and
+BIN\WGET.EXE (56,606 -> 57,370), from a mirror build (Build OK; no
+other file of BIN moved, and both are the same bytes when built with
+the tree's INC\PMDOS.INC of the VBE work); IMAGES\SETUP: the three
+disks, SETUPUSB.IMG, PMDOSCD.ISO, and CACERT.BN_, HELP.HL_, SETUP.INF,
+TCPIP.SY_ and WGET.EX_ in STAGE\ and CD\ (still three disks, no file
+changed disk); HD16.IMG and HD32.IMG in the tree and the VM, the four
+files patched in place (the VM's old ones kept as .bak-20270102-0434).
+A copy of the delivered HD16 loaded harica.gr in Cerulean, WGET
+verified shelteringoak.com and CHKDSK found nothing; a copy of HD32
+booted to C:\>.  Not committed.

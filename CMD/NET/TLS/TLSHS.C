@@ -592,8 +592,12 @@ static int ca_next(const uint8_t *bundle, int len, int *pos,
 /* Is 'cert' signed by a root in the trust bundle that is in date?  X509_OK if
    so, X509_ERR_EXPIRED if only an out-of-date root signed it, X509_ERR_SIG if
    no root did.  With by_name, only the roots whose subject is cert's issuer
-   are tried, which saves the public-key work of all the others.  Handles RSA
-   and ECDSA CA keys / signatures. */
+   are tried, which saves the public-key work of all the others.  Without,
+   every root is tried but those that say their key is not the one cert names
+   as its signer's: the bundle holds some two hundred roots, and a server
+   whose issuer is not among them would otherwise cost a signature check for
+   each root of the right kind and size.  Handles RSA and ECDSA CA keys /
+   signatures. */
 static int anchored_by_ca( tls_conn *c, const uint8_t *cert, int certlen, int by_name )
 {
     const uint8_t *ca;
@@ -601,7 +605,11 @@ static int anchored_by_ca( tls_conn *c, const uint8_t *cert, int certlen, int by
     x509_pubkey ck;
 
     while ( ca_next( c->vca, c->vcalen, &pos, &ca, &calen ) ) {
-        if ( by_name && !x509_issuer_is( cert, certlen, ca, calen ) ) continue;
+        if ( by_name ) {
+            if ( !x509_issuer_is( cert, certlen, ca, calen ) ) continue;
+        } else if ( x509_signer_key_is( cert, certlen, ca, calen ) == 0 ) {
+            continue;
+        }
         if ( x509_get_pubkey( ca, calen, &ck ) != X509_OK ) continue;
         if ( x509_verify_signed( cert, certlen, &ck ) != X509_OK ) continue;
         if ( c->vnow[0] && x509_check_validity( ca, calen, c->vnow ) != X509_OK ) {

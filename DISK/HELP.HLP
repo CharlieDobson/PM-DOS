@@ -8879,12 +8879,21 @@ to.  Without the file, connections are not checked, and TCPIP.SYS says
 so when it loads.  The dates are checked against this computer's clock.
 <\aWGET\vWGET\v> checks certificates itself, with the same file.
 
+CACERT.BND holds the root certificates of the authorities that Windows
+trusts for web sites, a little over 200 of them.  A newer CACERT.BND
+can be copied over the old one.  TCPIP.SYS reads the file when it
+loads, so restart the computer afterward.  The file can be as large as
+512K.
+
 Connections use TLS 1.3 when the server offers it, and TLS 1.2
 otherwise.  Servers with RSA and with ECDSA certificates both work.
 
 TCPIP.SYS keeps memory for four HTTPS connections at a time, about
-920K.  If that much memory is not free when TCPIP.SYS loads, TCPIP.SYS
-keeps memory for fewer connections.
+920K, and for the trusted certificates, about 250K.  TCPIP.SYS leaves
+1 MB free for the rest of PM-DOS and for programs.  On a computer
+without that much memory, TCPIP.SYS keeps memory for fewer
+connections.  With 4 MB or less, HTTPS connections cannot be made,
+and TCPIP.SYS says so when it loads.
 
 \bMistakes on the line\p
 
@@ -9481,6 +9490,9 @@ for CACERT.BND in the current directory and in each directory on the
 PATH.  Setup puts CACERT.BND with the other PM-DOS files.  If no file
 is found, WGET
 fetches anyway and warns that the certificate was not checked.
+
+Checking a certificate takes about 500K of memory.  Without that much
+free, WGET does not fetch from an https:// address.
 
 \bMoved files\p
 

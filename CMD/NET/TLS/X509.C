@@ -576,6 +576,25 @@ int x509_issuer_is( const uint8_t *cert, int certlen,
     return issuerlen == subjectlen && memcmp( issuer, subject, (size_t)issuerlen ) == 0;
 }
 
+int x509_signer_key_is( const uint8_t *cert, int certlen,
+                        const uint8_t *ca, int calen )
+{
+    der ev, names;
+    const uint8_t *named, *own;
+    int tag, namedlen, ownlen;
+
+    /* authorityKeyIdentifier (2.5.29.35): a SEQUENCE whose [0] is the key */
+    if ( find_ext( cert, certlen, 0x23, &ev ) != 0 ) return -1;
+    if ( der_into( &ev, 0x30, &names ) != 0 ) return -1;
+    if ( der_tlv( &names, &tag, &named, &namedlen ) != 0 || tag != 0x80 ) return -1;
+
+    /* subjectKeyIdentifier (2.5.29.14): an OCTET STRING */
+    if ( find_ext( ca, calen, 0x0e, &ev ) != 0 ) return -1;
+    if ( der_tlv( &ev, &tag, &own, &ownlen ) != 0 || tag != 0x04 ) return -1;
+
+    return ( namedlen == ownlen && memcmp( named, own, (size_t)namedlen ) == 0 ) ? 1 : 0;
+}
+
 /* CN from the subject Name. */
 static int get_cn(const uint8_t *cert, int certlen, char *out, int outcap)
 {

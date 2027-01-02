@@ -87,4 +87,10 @@ int x509_ca_limit( const uint8_t *cert, int certlen, int *pathlen );
 int x509_issuer_is( const uint8_t *cert, int certlen,
                     const uint8_t *ca, int calen );
 
+/* The key cert says signed it (authorityKeyIdentifier) against the key ca
+   says is its own (subjectKeyIdentifier): 1 the same key, 0 another, -1
+   when either certificate does not say. */
+int x509_signer_key_is( const uint8_t *cert, int certlen,
+                        const uint8_t *ca, int calen );
+
 #endif /* NETSPLOR_X509_H */

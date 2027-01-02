@@ -214,32 +214,56 @@ typedef struct {
    as.  A browser fetches a page's parts four at a time, and with one
    connection each https part waited for the one before.  So the heap is
    the old 320K and 200K for each connection past the first.  When the
-   arena cannot give that, TLSRT.C asks for a connection less at a time
-   (tls_sizes), down to what it always tried.
+   arena cannot give that and leave TLS_SPARE for programs, TLSRT.C
+   asks for a connection less at a time, down to what it always tried.
    THE COUNT IS KEPT, NOT FOUND OUT.  tls_begin refuses a handshake when
    the heap's connections are all taken: without that a fifth would
    start in what the four had left over, and some record of one of the
    five would later find no memory - a failure at no fixed place.  The
    refusal is NET_TLSFAIL, as running out always was. */
-#define TLS_FIRST    0x50000UL          /* the bundle, the stack and one connection */
+#define TLS_FIRST    0x50000UL          /* a program's bundle, the stack and one connection */
 #define TLS_EACH     0x32000UL          /* one connection more (200K) */
 #define TLS_CONNS    4                  /* connections the heap is sized for */
 #define TLS_POOL     ( TLS_FIRST + ( TLS_CONNS - 1 ) * TLS_EACH )      /* grabbed at load (920K) */
+/* TLS_SPARE is what must still be free once the heap is taken.  The
+   disk cache, the command interpreter and the rest of startup take
+   some 800K after this driver loads, and a program needs memory after
+   that.  Measured in QEMU, with the trust bundle of 250K: 4 MB, no TLS
+   (before: the command interpreter did not start); 5 MB, two
+   connections; 6 MB and up, all four. */
+#define TLS_SPARE    0x100000UL         /* 1 MB */
 
 static SOCKET sock[SOCK_MAX];
 
-/* the trust bundle (SOCK_SETCA), the crypto's big stack, and a record-sized
-   scratch for SOCK_SEND, all out of the kernel arena */
-static uint8_t *tls_ca;         /* concatenated DER roots, or NULL */
-static unsigned int tls_calen;  /* bytes present so far */
-static unsigned int tls_catotal; /* bytes the bundle will be */
+/* THE TRUST BUNDLE IS THE ARENA'S OWN BLOCK (2027-01-02).  CACERT.BND
+   was 27 roots picked by hand, 27K, and was kept in the TLS heap, which
+   took no bundle over 64K.  It is now every root trusted for web sites
+   that the TLS code can use, some 213 roots and 250K, so ca_load takes
+   a block of the file's size from the arena and the heap is left to the
+   connections.  A bundle a program sends (SOCK_SETCA) still goes in the
+   heap, 64K at most, and is in force in place of the one read at load.
+   The two are freed differently, so tls_ca is compared with ca_boot
+   before a free. */
+#define CA_MOST      0x80000UL          /* the biggest bundle read at load (512K) */
+#define CA_SENT_MOST 0x10000UL          /* ...and the biggest a program sends (64K) */
+
+/* the trust bundle, the crypto's big stack, and a record-sized scratch
+   for SOCK_SEND, all out of the kernel arena */
+static uint8_t *tls_ca;         /* the bundle in force: concatenated DER roots, or NULL */
+static unsigned int tls_calen;  /* its bytes */
+static unsigned int tls_catotal; /* the same: a bundle is in force only when whole */
+static uint8_t *ca_boot;        /* the bundle read at load: the arena's, never free()d */
+static unsigned int ca_bootlen;
+static uint8_t *ca_sent;        /* a bundle a program is sending: the heap's */
+static unsigned int ca_sentlen;     /* bytes present so far */
+static unsigned int ca_senttotal;   /* bytes the bundle will be */
 static uint8_t *tls_stk;        /* the crypto stack's base */
 static uint32_t tls_stktop;     /* ...and its top (ESP starts here) */
 static uint8_t  tls_scratch[TLS_RECCAP]; /* one outbound record */
 static unsigned int tls_most = 1;        /* connections the heap holds (tls_begin) */
 
 extern uint32_t __cdecl tls_run( void *newtop, void *fn, void *arg );
-extern unsigned int tlsrt_init( unsigned int want ); /* grab the TLS heap pool; 0 if none */
+extern unsigned int tlsrt_init( unsigned int want, unsigned int spare ); /* grab the TLS heap pool; 0 if none */
 extern void *malloc( unsigned bytes );       /* the TLS pool (TLSRT.C), not DOS */
 extern void  free( void *block );
 
@@ -3670,6 +3694,19 @@ static int do_tlshost( void *buf, uint32_t len )
     return 0;
 }
 
+/* the bundle read at load is the one in force (none, if none was read) */
+static void ca_use_boot( void )
+{
+    tls_ca = ca_boot;
+    tls_calen = ca_bootlen;
+    tls_catotal = ca_bootlen;
+}
+
+/* A program's bundle comes in chunks and is in force once the last one
+   is in.  Until then the bundle read at load stays in force, so a
+   socket opened meanwhile is still checked.  One bundle of a program's
+   is in the heap at a time: the first chunk of a new one frees the one
+   before. */
 static int do_setca( void *buf, uint32_t len )
 {
     SOCK_CAREQ *req = (SOCK_CAREQ *)buf;
@@ -3678,26 +3715,33 @@ static int do_setca( void *buf, uint32_t len )
 
     if ( len < SOCKCA_HDR ) return ERR_BADLEN;
     if ( req->len > len - SOCKCA_HDR ) return ERR_BADLEN;
-    if ( req->total == 0 || req->total > 65536 ) return ERR_BADDATA;
+    if ( req->total == 0 || req->total > CA_SENT_MOST ) return ERR_BADDATA;
     if ( req->offset > req->total || req->len > req->total - req->offset ) return ERR_BADDATA;
 
-    /* a handshake under way reads the whole bundle: leave it be till done */
-    if ( tls_ca && tls_calen == tls_catotal ) {
-        for ( i = 0; i < SOCK_MAX; i++ ) {
-            if ( sock[i].used && sock[i].tls && sock[i].tls_state == TLSX_HS ) return ERR_GENERAL;
-        }
-    }
-
     if ( req->offset == 0 ) {                      /* the first chunk starts fresh */
-        if ( tls_ca ) { free( tls_ca ); tls_ca = NULL; }
-        tls_ca = (uint8_t *)malloc( req->total );  /* from the TLS pool, not the tight arena */
-        if ( tls_ca == NULL ) return ERR_GENERAL;
-        tls_catotal = req->total;
-        tls_calen = 0;
+        if ( ca_sent ) { free( ca_sent ); ca_sent = NULL; }
+        if ( tls_ca && tls_ca != ca_boot ) {
+            /* a handshake under way reads the whole bundle: leave it be till done */
+            for ( i = 0; i < SOCK_MAX; i++ ) {
+                if ( sock[i].used && sock[i].tls && sock[i].tls_state == TLSX_HS ) return ERR_GENERAL;
+            }
+            free( tls_ca );
+            ca_use_boot();
+        }
+        ca_sent = (uint8_t *)malloc( req->total ); /* from the TLS pool, not the tight arena */
+        if ( ca_sent == NULL ) return ERR_GENERAL;
+        ca_senttotal = req->total;
+        ca_sentlen = 0;
     }
-    if ( tls_ca == NULL || req->total != tls_catotal ) return ERR_GENERAL;
-    if ( req->len ) mem_copy( tls_ca + req->offset, data, req->len );
-    if ( req->offset + req->len > tls_calen ) tls_calen = req->offset + req->len;
+    if ( ca_sent == NULL || req->total != ca_senttotal ) return ERR_GENERAL;
+    if ( req->len ) mem_copy( ca_sent + req->offset, data, req->len );
+    if ( req->offset + req->len > ca_sentlen ) ca_sentlen = req->offset + req->len;
+    if ( ca_sentlen == ca_senttotal ) {            /* whole: in force from here on */
+        tls_ca = ca_sent;
+        tls_calen = ca_senttotal;
+        tls_catotal = ca_senttotal;
+        ca_sent = NULL;
+    }
     return 0;
 }
 
@@ -4086,14 +4130,14 @@ static void ini_read( void )
    server's certificate - before this, a socket checked only when the
    program (WINSOCK.DLL) had sent the bundle itself, and the rest went
    unchecked without a word.  CACerts= or /CA: names it; otherwise it is
-   CACERT.BND beside TCPIP.SYS.  Kept in the TLS pool, as SOCK_SETCA's is.
+   CACERT.BND beside TCPIP.SYS.  Kept in a block of the arena (ca_boot).
    Without one, TLS still connects, unchecked, and that is said. */
 static void ca_load( void )
 {
     char     path[128];
     uint8_t  probe[1];
     uint8_t *bundle;
-    uint32_t got, size;
+    uint32_t got, size, take;
 
     if ( ca_path[0] ) str_copy( path, ca_path, sizeof( path ) );
     else path_beside( path, "CACERT.BND" );
@@ -4101,23 +4145,30 @@ static void ca_load( void )
         say3( "no ", path, " - HTTPS certificates will not be checked\r\n" );
         return;
     }
-    if ( size == 0 || size > 65536UL ) {
+    if ( size == 0 ) {
         say3( path, " is not a trust bundle - HTTPS certificates will not be checked", "\r\n" );
         return;
     }
-    bundle = (uint8_t *)malloc( size );
+    take = size;
+    if ( take > CA_MOST ) {
+        /* checked against part of the file rather than against nothing:
+           the certificate cut at 512K and those after are not seen */
+        say3( path, " is larger than 512K - the certificates past 512K are not used", "\r\n" );
+        take = CA_MOST;
+    }
+    bundle = (uint8_t *)nds_alloc( take );
     if ( bundle == NULL ) {
         say3( "no memory for ", path, " - HTTPS certificates will not be checked\r\n" );
         return;
     }
-    if ( nds_readfile( path, bundle, size, &got, &size ) != 0 || got != size || bundle[0] != 0x30 ) {
-        free( bundle );
+    if ( nds_readfile( path, bundle, take, &got, &size ) != 0 || got != take || bundle[0] != 0x30 ) {
+        nds_free( bundle );
         say3( path, " is not a trust bundle - HTTPS certificates will not be checked", "\r\n" );
         return;
     }
-    tls_ca = bundle;
-    tls_calen = size;
-    tls_catotal = size;
+    ca_boot = bundle;
+    ca_bootlen = take;
+    ca_use_boot();
 }
 
 /* a mask is ones then zeros */
@@ -4317,15 +4368,23 @@ int __cdecl nd_init( const char *line )
 
     /* reserve the TLS heap now, while the arena is still plentiful: a TLS
        socket wants ~200K, and once WfW is up and parks the kernel the arena
-       is nearly gone.  Without it, TLS sockets just fail to open. */
+       is nearly gone.  Without it, TLS sockets just fail to open.  The
+       trust bundle is taken first: a machine short of memory then gives
+       up a connection, not the check of every certificate. */
+    ca_load();
     {
-        unsigned int got = tlsrt_init( TLS_POOL );
+        unsigned int got = tlsrt_init( TLS_POOL, TLS_SPARE );
 
         if ( got == 0 ) {
             nds_print( "TCP/IP: no memory for TLS; HTTPS sockets will not open\r\n" );
+            if ( ca_boot ) {                    /* nothing is left to check */
+                nds_free( ca_boot );
+                ca_boot = NULL;
+                ca_bootlen = 0;
+                ca_use_boot();
+            }
         } else {
             tls_most = got > TLS_FIRST ? 1 + ( got - TLS_FIRST ) / TLS_EACH : 1;
-            ca_load();
         }
     }
     clock_take();

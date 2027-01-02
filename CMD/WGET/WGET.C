@@ -27,6 +27,7 @@
 #include "socklib.h"
 #ifdef WITH_TLS
 #include "tlsglue.h"
+#include <stdlib.h>
 #endif
 
 #define RBUF 4096
@@ -42,18 +43,38 @@ typedef struct {
 
 #ifdef WITH_TLS
 /* the trust bundle read off the disk, and what tls_open is told to do
-   with it - set by dos_entry, read inside conn_open */
-static uint8_t               ca_bundle[40960];
+   with it - set by dos_entry, read inside conn_open.
+   THE BUNDLE HAS A BLOCK OF ITS OWN SIZE (2027-01-02).  It was read
+   into 40K of the program: CACERT.BND was 27K then and is some 250K
+   now, every root trusted for web sites.  The block comes from the
+   heap the TLS code uses (PMCLIB), so a fetch over plain http takes no
+   memory for it.  CA_ROOM is the most that is used, as TCPIP.SYS's
+   CA_MOST; of a bigger file the certificates that fit whole are used,
+   and that is said.  With no memory for the block nothing is fetched:
+   the server would go unchecked.  The handshake then takes TLS_NEEDS
+   of the same heap, what TCPIP.SYS counts a connection as; when that
+   is not there WGET says so, where it used to say it could not
+   connect. */
+#define CA_ROOM   0x80000
+#define READ_STEP 0x4000
+#define TLS_NEEDS 0x32000
+static uint8_t              *ca_bundle  = NULL;
+static int                    ca_cut     = 0;      /* the file is bigger than CA_ROOM */
+static int                    ca_short   = 0;      /* no memory for the file, or for the handshake */
 static const uint8_t        *g_ca       = NULL;
 static int                    g_calen    = 0;
 static int                    g_insecure = 0;
 static int                    g_outcome  = TLSV_UNVERIFIED;
 
-/* read a whole file into buf (at most bufmax bytes); 0 if it will not open */
-static int read_whole( const char *path, uint8_t *buf, int bufmax )
+/* Read a trust bundle into ca_bundle, a block of the file's size and of
+   CA_ROOM at most; the byte count, or 0 if the file will not open, will
+   not read, or has no memory (ca_short).  READ_STEP at a call: the old
+   code asked for the whole file at once and took the count from AX, so
+   a file past 64K was counted short. */
+static int read_bundle( const char *path )
 {
     REGS regs;
-    int  handle, total = 0, got;
+    int  handle, total = 0, got, want, size;
 
     sl_memzero( &regs, sizeof( regs ) );
     regs.eax = 0x3D00;                  /* open existing, read only */
@@ -62,14 +83,44 @@ static int read_whole( const char *path, uint8_t *buf, int bufmax )
     if ( CF( regs ) ) return 0;
     handle = (int)( regs.eax & 0xFFFF );
 
-    while ( total < bufmax ) {
+    sl_memzero( &regs, sizeof( regs ) );
+    regs.eax = 0x4202;                  /* to the end: the size, in EAX */
+    regs.ebx = (uint32_t)handle;
+    int21( &regs );
+    size = CF( regs ) ? 0 : (int)regs.eax;
+    sl_memzero( &regs, sizeof( regs ) );
+    regs.eax = 0x4200;                  /* and back to the start */
+    regs.ebx = (uint32_t)handle;
+    int21( &regs );
+    if ( CF( regs ) || size < 0 ) size = 0;
+
+    ca_cut = 0;
+    if ( size > CA_ROOM ) {
+        size = CA_ROOM;
+        ca_cut = 1;
+    }
+    if ( ca_bundle ) {                  /* an earlier file that would not read */
+        free( ca_bundle );
+        ca_bundle = NULL;
+    }
+    if ( size > 0 ) {
+        ca_bundle = (uint8_t *)malloc( (size_t)size );
+        if ( ca_bundle == NULL ) {
+            ca_short = 1;
+            size = 0;
+        }
+    }
+
+    while ( total < size ) {
+        want = size - total;
+        if ( want > READ_STEP ) want = READ_STEP;
         sl_memzero( &regs, sizeof( regs ) );
         regs.eax = 0x3F00;
         regs.ebx = (uint32_t)handle;
-        regs.ecx = (uint32_t)( bufmax - total );
-        regs.edx = (uint32_t)( buf + total );
+        regs.ecx = (uint32_t)want;
+        regs.edx = (uint32_t)( ca_bundle + total );
         int21( &regs );
-        if ( CF( regs ) ) { total = 0; break; }
+        if ( CF( regs ) ) break;
         got = (int)( regs.eax & 0xFFFF );
         if ( got <= 0 ) break;
         total += got;
@@ -79,28 +130,37 @@ static int read_whole( const char *path, uint8_t *buf, int bufmax )
     regs.eax = 0x3E00;                  /* close */
     regs.ebx = (uint32_t)handle;
     int21( &regs );
+
+    if ( total != size || total == 0 ) {    /* not the whole of the bundle: none of it */
+        if ( ca_bundle ) {
+            free( ca_bundle );
+            ca_bundle = NULL;
+        }
+        ca_cut = 0;
+        return 0;
+    }
     return total;
 }
 
 /* find and load the CA bundle: /CA:file, then CACERT, then the current
    directory, then each PATH entry; the byte count, or 0 if none found */
-static int load_ca( const char *cafile, uint8_t *buf, int bufmax )
+static int load_ca( const char *cafile )
 {
     const char  *path;
     char         trial[160];
     int          got;
     unsigned int seg, end;
 
-    if ( cafile && cafile[0] ) return read_whole( cafile, buf, bufmax );
+    if ( cafile && cafile[0] ) return read_bundle( cafile );
 
     path = sl_getenv( "CACERT" );
     if ( path && path[0] ) {
-        got = read_whole( path, buf, bufmax );
-        if ( got > 0 ) return got;
+        got = read_bundle( path );
+        if ( got > 0 || ca_short ) return got;
     }
 
-    got = read_whole( "CACERT.BND", buf, bufmax );
-    if ( got > 0 ) return got;
+    got = read_bundle( "CACERT.BND" );
+    if ( got > 0 || ca_short ) return got;
 
     path = sl_getenv( "PATH" );
     while ( path && *path ) {
@@ -111,8 +171,8 @@ static int load_ca( const char *cafile, uint8_t *buf, int bufmax )
             end = seg;
             if ( trial[end - 1] != '\\' && trial[end - 1] != ':' ) trial[end++] = '\\';
             sl_strcpy( trial + end, "CACERT.BND", sizeof( trial ) - end );
-            got = read_whole( trial, buf, bufmax );
-            if ( got > 0 ) return got;
+            got = read_bundle( trial );
+            if ( got > 0 || ca_short ) return got;
         }
         path += seg;
         if ( *path == ';' ) path++;
@@ -287,8 +347,23 @@ void __cdecl dos_entry( void )
         g_ca = NULL;
         g_calen = 0;
         if ( !insecure ) {
-            g_calen = load_ca( cafile, ca_bundle, (int)sizeof( ca_bundle ) );
+            g_calen = load_ca( cafile );
             if ( g_calen > 0 ) g_ca = ca_bundle;
+            if ( ca_cut ) {
+                sl_puts( "WGET: the CA bundle is larger than 512K; the certificates past 512K are not used.\r\n" );
+                sl_flush();
+            }
+        }
+        if ( !ca_short ) {
+            void *probe = malloc( TLS_NEEDS );
+
+            if ( probe == NULL ) ca_short = 1;
+            free( probe );
+        }
+        if ( ca_short ) {
+            sl_puts( "WGET: not enough memory for an https:// address.\r\n" );
+            sl_flush();
+            return;
         }
     }
 #endif

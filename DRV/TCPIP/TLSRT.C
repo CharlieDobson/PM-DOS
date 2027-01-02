@@ -172,17 +172,34 @@ static HBLK    *head;
    The sizes under "want" are TCPIP.C's: 320K holds one connection and
    each 200K more another (TLS_FIRST, TLS_EACH), so a machine short of
    memory gives up one connection at a time; under 320K are the sizes
-   this always tried. */
-unsigned int tlsrt_init( unsigned int want )
+   this always tried.
+   A SIZE FITS ONLY IF "spare" BYTES ARE FREE AFTER IT (2027-01-02).
+   The arena is the memory programs run in, and the disk cache and the
+   command interpreter take theirs from it after the drivers load.  The
+   pool used to take the biggest size the arena could give, so on a
+   machine with little memory the pool took the last of it: with 5 MB
+   some 200K was left, with 4 MB not enough to start the command
+   interpreter.  The spare is taken and given straight back, to see
+   that it is there. */
+unsigned int tlsrt_init( unsigned int want, unsigned int spare )
 {
     static const unsigned int fallbacks[] = { 0x40000UL, 0x30000UL, 0x20000UL, 0 };
     unsigned int bytes = want;
+    void *rest;
     int i = 0;
 
     if ( pool ) return (unsigned int)( head->size + HDR );
     for ( ;; ) {
         pool = (uint8_t *)nds_alloc( bytes );
-        if ( pool ) break;
+        if ( pool ) {
+            rest = nds_alloc( spare );
+            if ( rest ) {
+                nds_free( rest );
+                break;
+            }
+            nds_free( pool );               /* fits, and leaves programs too little */
+            pool = (uint8_t *)0;
+        }
         if ( bytes >= 0x50000UL + 0x32000UL ) {
             bytes -= 0x32000UL;             /* a connection less */
         } else {
