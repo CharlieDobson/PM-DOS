@@ -70,7 +70,9 @@ ERR_SHAREBUF    EQU     24h             ; the lock table is full
 RNC_SHARE       EQU     2               ; rd_netcf: this DOS's sharing refused
 RS_MINLK        EQU     20              ; the build keeps room for this many
                                         ; locks: SHARE.EXE's /L: default
-RS_PDGONE       EQU     5               ; PMDOS.386's PDAPI_GONE
+RS_PDGONE       EQU     5               ; PMDOS.386's PDAPI_GONE: a change
+                                        ; means updating PMDOS.386 too (the
+                                        ; note above BRG_SIGVAL, PMDOS.INC)
 
 ;--- THE OWNER TABLE AND THE LOCK TABLE (RSO_ and RSL_), AND rs_layout,
 ;--- which lays the two out, are in the start-up code in the slots

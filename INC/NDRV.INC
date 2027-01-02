@@ -166,6 +166,10 @@ NDI_QUIET       EQU     54495551h       ; 'Q','U','I','T': INIT's quiet
 NDT_VERSION     EQU     1
 NDT_DISKVER     EQU     2               ; a table with the disk fields
 
+; PMDOS.386 sends NDTF_NIC, NDTF_STACK, NDTF_REDIR and NDTF_BLOCK
+; requests, and those drivers' functions, through brg_entry: a change to
+; them means updating PMDOS.386 too (the note above BRG_SIGVAL in
+; INC\PMDOS.INC says what an older PMDOS.386 does then).
 NDTF_NIC        EQU     0001h           ; a network card: CALL answers
                                         ; the functions in INC\NIC.INC
 NDTF_STACK      EQU     0002h           ; the TCP/IP stack: CALL answers

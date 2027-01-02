@@ -65,6 +65,8 @@
 ; before it, and no check in here can see that coming: keep them as
 ; they are, or give the kernel a new BRG_SIGVAL, which an older driver
 ; does not know and so stays idle on (pd_nobridge), and raise PD_NEEDS.
+; The kernel's side of this is the note above BRG_SIGVAL in
+; INC\PMDOS.INC, which lists what this driver uses.
 ;   On a DOS that is not PM-DOS (MS-DOS, booted with the same
 ; SYSTEM.INI) the driver is not loaded either, and says nothing: there
 ; it used to load and stay idle.

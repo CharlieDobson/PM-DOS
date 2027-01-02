@@ -100,7 +100,8 @@ RMSTUB_SIZE     EQU     00001000h               ; the stub's resident part is
                                                 ; and the cold start after it
 
 IO_SEG          EQU     0100h                   ; where the stub lives for good
-IO_BASE         EQU     00001000h
+IO_BASE         EQU     00001000h               ; PMDOS.386 has it too: see
+                                                ; the note above BRG_SIGVAL
 IO_PM_BASE      EQU     00200000h               ; and its 32-bit half, above 1M
 IO_PM_MAX       EQU     00030000h               ; how much of it is blitted up:
                                                 ; 192K since the x87 emulator
@@ -2381,6 +2382,9 @@ GDT_BASE        EQU     IO_BASE + GDT_OFF
 
 ;---------------------------------------------------------------------
 ; Globals published by the real-mode stub, read by everything later.
+; PMDOS.386 reads GV_DOSSIZE, GV_PGDIR, GV_BRGSIG and GV_BRGENTRY at
+; these fixed places: moving one means updating PMDOS.386 too (the note
+; above BRG_SIGVAL).
 ;---------------------------------------------------------------------
 GV_OFF          EQU     0F00h
 GV_BASE         EQU     IO_BASE + GV_OFF
@@ -2509,6 +2513,23 @@ GV_HALTHOOK     EQU     GV_BASE + 0DCh          ; dd - a routine, or 0
 ; switch into the kernel's own page directory to call a 32-bit driver.
 ; GV_BRGSIG is written last, so a non-zero signature means the entry is
 ; valid.
+;
+; PMDOS.386 DEPENDS ON THIS KERNEL AT FIXED PLACES, AND IS BUILT APART
+; FROM IT (2027-01-01, Charlie: when the kernel changes what PMDOS.386
+; uses, update PMDOS.386).  What it uses: the globals it reads 1:1
+; (IO_BASE and GV_OFF, GV_DOSSIZE, GV_PGDIR, GV_BRGSIG, GV_BRGENTRY,
+; BRG_SIGVAL), brg_entry's registers (DOS\NDLOAD.INC), the NDTF_* flags
+; and the driver functions it sends through brg_entry (INC\NDRV.INC,
+; NIC.INC, INC\SOCKET.H, INC\REDIR.H and REDIR.INC, nd_call in
+; DRV\NETCORE.C), block_req (BR_*, below), and the V86 API that RMDOS
+; calls (PDAPI_*: DOS\RMNET2.INC, DOS\RMSHARE.INC).  Each of those
+; places points back here.
+;   CHANGE ANY OF THEM AND UPDATE CMD\PMDOS386\pmdos386.asm IN THE SAME
+; CHANGE.  A PMDOS.386 already out there loads on any PM-DOS from its
+; PD_NEEDS on (0.73), so it cannot tell that anything moved: keep the
+; old form working beside the new one, or give BRG_SIGVAL a new value,
+; which an older driver does not know and so stays idle on, and raise
+; PD_NEEDS in the new driver.
 BRG_SIGVAL      EQU     42475250h               ; 'PRGB' - the bridge is present
 GV_BRGSIG       EQU     GV_BASE + 0E0h          ; dd - BRG_SIGVAL, or 0
 GV_BRGENTRY     EQU     GV_BASE + 0E4h          ; dd - brg_entry (NDLOAD.INC), or 0
@@ -3203,7 +3224,8 @@ AHPF_PDMA       EQU     80h     ; the CD-ROM drive takes its data by DMA
 ;---------------------------------------------------------------------
 ; block_req - the WfW bridge's sector-I/O request, in the VxD's low 1:1
 ; page (so BR_DATA's linear == physical for the USB controller's DMA).
-; Shared with CMD\PMDOS386\pmdos386.asm; a change here is a change there.
+; Shared with CMD\PMDOS386\pmdos386.asm; a change here is a change there
+; (the note above BRG_SIGVAL says what an older PMDOS.386 does then).
 ;---------------------------------------------------------------------
 BR_OP           EQU     0                       ; 0 = read, 1 = write
 BR_DRIVE        EQU     4                       ; the block drive number (USB_DRV0 up)

@@ -122,6 +122,11 @@
    unit, result = bytes per sector.  status is not 0 when the server
    would not say. */
 
+/* PMDOS.386 sends REDIR_* ops and redir_req blocks through the bridge,
+   with its own copy of the numbers and the layout: a change to them means
+   updating CMD\PMDOS386\pmdos386.asm too (the note above BRG_SIGVAL in
+   INC\PMDOS.INC says what an older PMDOS.386 does then). */
+
 /* RESUMABLE EXECUTION, for the WfW bridge (PMDOS.386).  The native kernel
    calls a REDIR_* op and it runs to completion, because its socket waits
    spin with interrupts on and the tick pumps the stack between polls.  The

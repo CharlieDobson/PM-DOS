@@ -19,6 +19,11 @@
  * to reach SS_ESTABLISHED.  A receive gives what has arrived, or none.
  * SOCKLIB is where the waiting and the timeouts live.
  *
+ * PMDOS.386 makes these calls too, through the bridge, with its own copy
+ * of the numbers and the request blocks: a change here means updating
+ * CMD\PMDOS386\pmdos386.asm too (the note above BRG_SIGVAL in
+ * INC\PMDOS.INC says what an older PMDOS.386 does then).
+ *
  * Needs INC\NDRV.H before it, for uint8_t/uint16_t/uint32_t and REGS.
  */
 #ifndef SOCKET_H

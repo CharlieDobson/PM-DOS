@@ -84,6 +84,8 @@ N2_DATASIZE     EQU     512             ; the read bounce buffer, in RMDOS's own
                                         ; segment (PARK_RMPARAS); raise it for speed later
 
 ;--- PMDOS.386's V86 API ---------------------------------------------
+; PMDOS.386 is built apart from RMDOS: a change to these calls means
+; updating PMDOS.386 too (the note above BRG_SIGVAL in INC\PMDOS.INC).
 N2_DEVID        EQU     504Dh           ; the VxD's device id ("PM")
 N2_PDAPI_REDIR  EQU     1               ; the redirector sub-function
 N2_PDAPI_XBUF   EQU     4               ; ...and the transfer buffer's size (0.72)

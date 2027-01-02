@@ -68,7 +68,9 @@ NR_OVERWRITE    EQU     4
 ; The WfW bridge (PMDOS.386) ORs REDIR_RESUME into the op and polls the
 ; driver, which runs the op on a worker fibre that yields when a socket
 ; wait has no data; REDIR_PENDING in NR_STATUS means "call again".  See
-; INC\REDIR.H and DRV\SMBFS\DRVFIB.ASM.
+; INC\REDIR.H and DRV\SMBFS\DRVFIB.ASM.  PMDOS.386 has its own copy of
+; these numbers: a change means updating PMDOS.386 too (the note above
+; BRG_SIGVAL in INC\PMDOS.INC).
 REDIR_RESUME    EQU     1000h
 REDIR_PENDING   EQU     0FFh
 

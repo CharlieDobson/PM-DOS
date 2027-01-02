@@ -804,7 +804,11 @@ void __cdecl nd_tick( void )
    old slots were handed out as new frames from then on (found reading
    for NICTEST's lost replies, 2026-12-08).  The longest wait inside is a
    card's for a free transmit slot, which a tick's send already made with
-   interrupts off. */
+   interrupts off.
+   PMDOS.386 calls the card through here too, by the bridge (its NDIS
+   face's raw frames): a change to the NIC_* functions or their blocks
+   means updating CMD\PMDOS386\pmdos386.asm too (the note above BRG_SIGVAL
+   in INC\PMDOS.INC says what an older PMDOS.386 does then). */
 int __cdecl nd_call( uint32_t fn, void *buf, uint32_t len, uint32_t *answer )
 {
     NIC_INFOBLOCK *info;

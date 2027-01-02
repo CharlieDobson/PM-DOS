@@ -755,6 +755,10 @@ nco_no:
 ;             the VxD mapped so both the kernel and WIN386 see it 1:1)
 ;   Out: EAX = what the driver answered; CF and AX = ERR_BADDRIVE when
 ;             there is no such driver, or the driver's own error.
+;
+;   PMDOS.386 is built apart from the kernel and calls this as above: a
+;   change to these registers means updating PMDOS.386 too (the note
+;   above BRG_SIGVAL in INC\PMDOS.INC says what an older one does then).
 ;=====================================================================
 brg_entry:
         cmp     eax,NDTF_BLOCK          ; the block sentinel is not a driver -

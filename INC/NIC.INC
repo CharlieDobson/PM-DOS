@@ -10,6 +10,11 @@
 ; whole - destination, source, type, payload - and nothing here
 ; knows what is in one: ARP, IP and the rest are the caller's.
 ;
+; PMDOS.386 calls these functions too, through the bridge, with its own
+; copy of the numbers and the blocks: a change here means updating
+; CMD\PMDOS386\pmdos386.asm too (the note above BRG_SIGVAL in
+; INC\PMDOS.INC says what an older PMDOS.386 does then).
+;
 ; WHAT A CARD DRIVER DOES WITH ITS INTERRUPT.  A frame that arrives
 ; is taken off the card at interrupt time into a queue of the
 ; driver's own, because a card's buffer is small and a card drops
