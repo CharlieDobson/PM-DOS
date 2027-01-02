@@ -48,18 +48,26 @@
 ; it (2026-11-30); Device_Init's messages, discarded after start-up, and
 ; the MAC face's once-only lines are left in either way.
 ;
-; IT RUNS ON ITS OWN RELEASE OF PM-DOS AND NO OTHER (2026-12-13).  The
-; bridge has no version of its own: this driver reads the parked
-; kernel's globals at fixed addresses, hands brg_entry requests the
-; loaded drivers answer with their own CALL functions, and RMDOS calls
-; its V86 API - all of it as one release built it.  So the real-mode
+; IT RUNS ON PM-DOS 0.73 OR LATER (PD_NEEDS, 2027-01-01).  The bridge
+; has no version of its own: this driver reads the parked kernel's
+; globals at fixed addresses, hands brg_entry requests the loaded
+; drivers answer with their own CALL functions, and RMDOS calls its V86
+; API.  None of that has changed since 0.73 (checked against v0.73 on
+; 2027-01-01: the globals, brg_entry's requests, the block request and
+; the PDAPI_* calls, 0.73's PDAPI_GONE the newest), so the real-mode
 ; start-up (pr_entry, at the end of the file) asks PM-DOS's version and
-; lets Windows load the driver only on the release in PMVER.INC; on any
-; other it says "PMDOS.386: Incorrect PM-DOS version." and is not
-; loaded.  Until then a driver from another release was loaded and
-; called the kernel as its own release would have.  On a DOS that is
-; not PM-DOS (MS-DOS, booted with the same SYSTEM.INI) it is not loaded
-; either, and says nothing: there it used to load and stay idle.
+; on an older one says "PMDOS.386: Incorrect PM-DOS version." and is
+; not loaded.  Before 2027-01-01 the driver loaded only on the release
+; it was built with, so the 0.73 PMDOS.386 refuses 0.74 and later
+; (Charlie: "Change PMDOS.386 to check for v0.73 and newer so that it
+; loads").
+;   A release that changes any of those breaks every PMDOS.386 built
+; before it, and no check in here can see that coming: keep them as
+; they are, or give the kernel a new BRG_SIGVAL, which an older driver
+; does not know and so stays idle on (pd_nobridge), and raise PD_NEEDS.
+;   On a DOS that is not PM-DOS (MS-DOS, booted with the same
+; SYSTEM.INI) the driver is not loaded either, and says nothing: there
+; it used to load and stay idle.
 ;
 ; Linked with:  wlink format windows vxd, see BUILD.CMD
 ;=====================================================================
@@ -68,7 +76,6 @@
 
         INCLUDE VXD.INC                 ; the segments, VXDCALL, the DDK's
                                         ; numbers, Client_Reg_Struc
-        INCLUDE PMVER.INC               ; the release it belongs to
 _RCODE  SEGMENT WORD USE16 PUBLIC 'RCODE'
 _RCODE  ENDS
 
@@ -77,6 +84,8 @@ _RCODE  ENDS
 ;---------------------------------------------------------------------
 PMDOS_DEVICE_ID         EQU     504Dh           ; "PM" - this VxD's device ID
 PMDOS_DDK_VERSION       EQU     030Ah
+PD_NEEDS                EQU     0 * 256 + 73    ; the oldest PM-DOS it runs on:
+                                                ; 0.73 (major * 256 + minor)
 ; The NDIS netcard init-order slot.  ndis.386 inits at 54002000h, the in-box
 ; MACs (NE2000.386) at 54004000h, netbeui.386 at 54006000h.  Lower inits
 ; earlier, so the bridge MUST register its adapter here - before netbeui.386's
@@ -3641,8 +3650,8 @@ _IDATA  ENDS
 
 ;=====================================================================
 ; pr_entry - the real-mode start-up, which WIN386 runs before Windows
-; is loaded: this driver goes on only on the release of PM-DOS it was
-; built with (the top of the file says why).
+; is loaded: this driver goes on only on PM-DOS PD_NEEDS or later (the
+; top of the file says why).
 ;
 ; THE VERSION IS INT 21h 3306h's, the true one: BL the major and BH the
 ; minor - not 30h's, which SETVER and COMPAT change.  WIN386 starts its
@@ -3657,15 +3666,15 @@ _IDATA  ENDS
 ; So it is not loaded and nothing is said: 8001h, Abort_Device_Load
 ; with No_Fail_Message, and no line.
 ;
-; A REFUSAL on a PM-DOS of another release is the line to handle 2,
-; then Abort_Device_Load WITHOUT No_Fail_Message (0001h, not
-; LRGDISK.386's 8001h): WIN386 puts its own "Cannot load a device file
-; that is specified in SYSTEM.INI" and the file's name under the line
-; and waits for a key, and Windows then starts without the driver.
-; Measured in QEMU with WfW 3.11 (2026-12-13): with 8001h the line was
-; on the screen for a second or two before the logo came back, and
-; nothing said later why Windows had no network drives; a wrong release
-; is a thing to put right, and this is the way Windows itself tells of
+; A REFUSAL on an older PM-DOS is the line to handle 2, then
+; Abort_Device_Load WITHOUT No_Fail_Message (0001h, not LRGDISK.386's
+; 8001h): WIN386 puts its own "Cannot load a device file that is
+; specified in SYSTEM.INI" and the file's name under the line and waits
+; for a key, and Windows then starts without the driver.  Measured in
+; QEMU with WfW 3.11 (2026-12-13): with 8001h the line was on the
+; screen for a second or two before the logo came back, and nothing
+; said later why Windows had no network drives; an old release is a
+; thing to put right, and this is the way Windows itself tells of
 ; a driver it could not load.  BX and SI are 0: no pages to exclude and
 ; no instance data.
 ;
@@ -3688,8 +3697,9 @@ pr_entry:
         je      pri_quiet
         cmp     bl,5                    ; MS-DOS 5.00 or later
         jae     pri_quiet
-        cmp     bx,(PMDOS_MINOR SHL 8) OR PMDOS_MAJOR
-        jne     pri_refuse
+        xchg    bl,bh                   ; major * 256 + minor, as PD_NEEDS
+        cmp     bx,PD_NEEDS
+        jb      pri_refuse              ; older than PD_NEEDS
         xor     ax,ax                   ; Device_Load_Ok
         jmp     short pri_out
 pri_quiet:

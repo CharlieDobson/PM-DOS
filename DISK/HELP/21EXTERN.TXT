@@ -989,10 +989,12 @@ SYSTEM.INI, with the directory PMDOS.386 is in:
 
 Standard mode needs nothing added.
 
-PMDOS.386 has to come from the same PM-DOS release as PMDOS.SYS.  Any
-other copy says "PMDOS.386: Incorrect PM-DOS version", Windows says the
-file cannot be loaded, and after a key Windows starts without network
-drives.  This goes for a copy in the WINDOWS directory too.
+PMDOS.386 needs PM-DOS 0.73 or later.  On an older version, PMDOS.386
+says "PMDOS.386: Incorrect PM-DOS version", Windows says the file
+cannot be loaded, and after a key Windows starts without network
+drives.  The PMDOS.386 that came with PM-DOS 0.73 works only with 0.73,
+so after an upgrade, copy the new PMDOS.386 over the old one, including
+a copy in the WINDOWS directory.
 
 {b}With the Windows for Workgroups network{p}
 

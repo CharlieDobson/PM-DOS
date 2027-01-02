@@ -53532,3 +53532,38 @@ PMDOS.IMG, the old ones kept as .bak-20270101-2053.  The VM's HD32 had
 still held the 12-24 CMD.EXE (50,819 bytes); it has the current one
 now.  Copies of the VM's HD16 and HD32 booted headless: VER and
 COMMAND /C VER say "PM-DOS version 0.74".
+
+PMDOS.386 RUNS ON PM-DOS 0.73 OR LATER (2027-01-01)
+
+Charlie: "Change PMDOS.386 to check for v0.73 and newer so that it
+loads."  Since 2026-12-13 PMDOS.386 loaded only on the release it was
+built with, so the driver from 0.73 refused 0.74.
+  - pr_entry now compares 3306h's answer, as major * 256 + minor, with
+PD_NEEDS (0.73) and refuses only an older PM-DOS.  PMVER.INC is no
+longer included, so PMDOS.386 no longer changes with every version.
+The quiet way out on MS-DOS is as it was.
+  - Checked against v0.73 first: nothing PMDOS.386 depends on has
+changed since (the globals block, brg_entry's requests, the block
+request, the PDAPI_* calls, and PMDOS386 itself but for the number).
+A later release that changes any of them breaks every PMDOS.386 built
+before it, and no check in the driver can see that coming; the source
+says so, and that a new BRG_SIGVAL is the way to turn old drivers away
+(they then load and stay idle).
+  - The PMDOS.386 that came with 0.73 still refuses 0.74 and later.
+Setup puts the new one over the one in the WINDOWS directory.  Help
+(NET, Under Windows) says so.
+  MEASURED (WfW 3.11 on PM-DOS in QEMU, VCK's wfv.ps1 with the system
+as a parameter, C:\Temp\pmk\v074b\rig; VXDQ in a DOS box):
+  the new PMDOS.386 on 0.74: loads, API FF1B:0967, 3306h BX=4A00
+  the new PMDOS.386 on the v0.73 tag's build: loads, API FF1B:0967,
+    3306h BX=4900
+  a copy needing 0.75 (one byte changed) on 0.74: "PMDOS.386: Incorrect
+    PM-DOS version.", WIN386's "Cannot load a device file", Enter,
+    Windows runs, API 0000:0000
+  0.73's PMDOS.386 on 0.74: the same refusal
+  DELIVERED: PMDOS.386 15,487 -> 15,488, HELP.HLP 353,052 -> 353,160.
+RUNTESTS -All and NLSTESTS: all matched, no baseline moved.  IMAGES:
+PMDOS2.IMG, DISK1, DISK2, SETUPUSB.IMG, PMDOSCD.ISO, CD\ and STAGE\;
+HD16.IMG and HD32.IMG patched in place (both files in the root).  VM:
+HD16.IMG, HD32.IMG and PMDOS2.IMG, the old ones kept as
+.bak-20270101-2110.
