@@ -26,9 +26,9 @@
 ;      read back as moved
 ;   6  VBF_PALETTE: 256 entries set, and read back the same
 ;   7  refused, with the right error: a buffer outside the slot, and
-;      one that runs past its end; a VBE mode without VBM_LFB; a VGA
-;      mode with it; a mode the BIOS has not got; VBF_BIOS 05h;
-;      function 99h; a palette of no entries, and one past 256
+;      one that runs past its end; a VGA mode with VBM_LFB; a mode the
+;      BIOS has not got; VBF_BIOS 05h; function 99h; a palette of no
+;      entries, and one past 256
 ;   8  a child sets mode 13h and ends: this program's mode is back,
 ;      and SEL_VBE covers this program's frame buffer again
 ;   9  VBF_SET 13h: SEL_VBE is the 64K at A0000h, written and read back
@@ -40,6 +40,20 @@
 ;      fault ends a program, with 255.  Its report is on the screen,
 ;      in text, for a capture to show (r3_fault puts the mode back
 ;      before it writes it)
+;  13  a mode set without VBM_LFB (DOS\VBANK.INC): no selector, one
+;      screen's bytes, SEL_VBE empty; VBF_PUT with three runs - the
+;      first bytes, 32 across the first 64K, the last 64 of the screen
+;      - with one of 8K across the second 64K, and with as many runs
+;      as a call takes (VBK_MAXRUNS); then, when the mode has a frame
+;      buffer too, the mode set again with it and the screen kept, and
+;      every run read back through SEL_VBE
+;  14  VBF_PUT refused, with the right error: with a frame buffer mode
+;      on the screen; a run that ends past the screen, and one whose
+;      end wraps; more runs than a call takes; bytes, and a list, that
+;      are nowhere in the slot.  No runs at all is not an error.  A
+;      child sets mode 13h and ends: the mode is back, and VBF_PUT
+;      draws in it again.  And VBF_RESTORE brings back the mode this
+;      started in
 ;
 ; EVERYTHING IT SAYS WAITS IN A BUFFER until the screen is text again,
 ; because printed in a graphics mode it goes nowhere anybody can read -
@@ -54,7 +68,15 @@
 ; With no VBE at all, 1 says so and nothing else is tried.  With no
 ; mode that has a linear frame buffer - and VBE 1.x has none, which is
 ; what most cards' own BIOSes of the period are - 3 to 6, 8, 11 and 12
-; are skipped and the rest still run.
+; are skipped and the rest still run.  13 and 14 want a mode the BIOS's
+; window can draw in (VMK_BANKED), which a VBE 1.x BIOS has: without a
+; frame buffer 13 draws and cannot read back, and says so.
+;
+; A VBE 1.x BIOS ON A PCI CARD may have linear modes all the same: the
+; kernel finds the card's memory on the bus and proves it is the
+; frame buffer (DOS\VCHIP.INC).  After 2, and at the end of /L, this
+; says what the kernel found and what the proof read (putchip) - the
+; lines to send when a card that should have passed did not.
 ;
 ; Linked with:  wlink form raw bin option offset=0x2000
 ;=====================================================================
@@ -70,6 +92,8 @@ VB_PALETTE      EQU     0F11Fh + (VBF_PALETTE SHL 16)
 VB_GETMODE      EQU     0F11Fh + (VBF_BIOS SHL 16) + 03000000h
 VB_BANK         EQU     0F11Fh + (VBF_BIOS SHL 16) + 05000000h
 VB_START        EQU     0F11Fh + (VBF_BIOS SHL 16) + 07000000h
+VB_CHIP         EQU     0F11Fh + (VBF_CHIP SHL 16)
+VB_PUT          EQU     0F11Fh + (VBF_PUT SHL 16)
 VB_NOSUCH       EQU     0F11Fh + 00990000h
 
 ; 4F01h's colour fields, which only the picture needs
@@ -89,11 +113,14 @@ BS_OUTLEN       EQU     4096
 BS_INFO         EQU     BS_OUT + BS_OUTLEN
 BS_MI           EQU     BS_INFO + VBI_LEN
 BS_TMI          EQU     BS_MI + VMI_LEN ; the mode being tested
-BS_PAL          EQU     BS_TMI + VMI_LEN
+BS_BMI          EQU     BS_TMI + VMI_LEN ; ...and the one drawn in through
+                                        ; the BIOS's window
+BS_PAL          EQU     BS_BMI + VMI_LEN
 BS_PAL2         EQU     BS_PAL + 1024
 BS_LINE         EQU     BS_PAL2 + 1024  ; one scan line of the picture
 BS_LINELEN      EQU     8192
-BS_LEN          EQU     BS_LINE + BS_LINELEN
+BS_RUNS         EQU     BS_LINE + BS_LINELEN    ; VBK_MAXRUNS runs for VBF_PUT
+BS_LEN          EQU     BS_RUNS + VBK_MAXRUNS * VBR_LEN
 
         INCLUDE TQPUT.INC
 
@@ -226,6 +253,7 @@ t1_ptrsok:
         mov     esi,dword ptr [edi+VBI_OEMSTR]
         call    putz
         call    crlf
+        call    putbios
         cmp     word ptr [vt_ver],0200h
         jae     t2
         ; VBE 1.x is the BIOS's age and not a failure: there is nothing
@@ -311,6 +339,7 @@ t2r_out:
 
 ;--- 3: VBF_SET with the linear frame buffer --------------------------
 t3:
+        call    putchip                         ; 2 asked about every mode
         mov     edx,OFFSET msg_t3
         call    puts
         call    getmode
@@ -477,14 +506,6 @@ t7:
         call    try
         jne     t7_bad
         mov     word ptr [vt_want],ERR_BADDATA
-        mov     eax,VB_SET
-        movzx   ebx,word ptr [vt_tmode]         ; a VBE mode, not linear
-        cmp     byte ptr [vt_nolfb],0
-        je      t7_vbe
-        mov     ebx,101h
-t7_vbe:
-        call    try
-        jne     t7_bad
         mov     eax,VB_SET
         mov     ebx,13h OR VBM_LFB              ; a VGA mode, linear
         call    try
@@ -661,11 +682,280 @@ t12:
         cmp     dl,0F6h
         jne     t12_bad
         call    good
-        jmp     t_end
+        jmp     t13
 t12_skip:
         call    skipped
-        jmp     t_end
+        jmp     t13
 t12_bad:
+        call    bad
+
+;--- 13: a mode through the BIOS's window, and VBF_PUT ----------------
+T13_ACROSS      EQU     0FFF0h                  ; 32 bytes over the first 64K
+T13_LONG        EQU     1F000h                  ; BS_LINELEN over the second
+T13_FIRST       EQU     10100h                  ; VBK_MAXRUNS runs from here,
+T13_STEP        EQU     256                     ; sixteen bytes every 256
+T13_ROOM        EQU     T13_LONG + BS_LINELEN + 64      ; the screen it wants
+t13:
+        mov     edx,OFFSET msg_t13
+        call    puts
+        call    pickbank
+        jc      t13_skip
+        movzx   ebx,word ptr [vt_bmode]
+        mov     eax,VB_SET
+        int     21h
+        jc      t13_bad
+        or      eax,eax                         ; no selector
+        jnz     t13_bad
+        mov     dword ptr [vt_bscreen],ecx
+        movzx   eax,word ptr [vt_bss + BS_BMI + VMI_PITCH]
+        cmp     edx,eax
+        jne     t13_bad
+        movzx   ebx,word ptr [vt_bss + BS_BMI + VMI_YRES]
+        imul    eax,ebx
+        cmp     ecx,eax                         ; one screen
+        jne     t13_bad
+        cmp     ecx,T13_ROOM
+        jb      t13_small
+        call    selinfo
+        jc      t13_bad
+        cmp     dl,0F6h                         ; empty
+        jne     t13_bad
+        call    getmode
+        jc      t13_bad
+        movzx   ebx,word ptr [vt_bmode]
+        cmp     eax,ebx
+        jne     t13_bad
+        ; the bytes to draw
+        mov     edi,OFFSET vt_bss + BS_LINE
+        xor     ecx,ecx
+t13_fill:
+        mov     eax,ecx
+        imul    eax,eax,7
+        add     al,3
+        mov     byte ptr [edi+ecx],al
+        inc     ecx
+        cmp     ecx,BS_LINELEN
+        jb      t13_fill
+        ; three runs in one call
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_AT],0
+        mov     dword ptr [esi+VBR_BYTES],256
+        mov     dword ptr [esi+VBR_FROM],OFFSET vt_bss + BS_LINE
+        mov     dword ptr [esi+VBR_LEN+VBR_AT],T13_ACROSS
+        mov     dword ptr [esi+VBR_LEN+VBR_BYTES],32
+        mov     dword ptr [esi+VBR_LEN+VBR_FROM],OFFSET vt_bss + BS_LINE + 256
+        mov     eax,dword ptr [vt_bscreen]
+        sub     eax,64
+        mov     dword ptr [esi+2*VBR_LEN+VBR_AT],eax
+        mov     dword ptr [esi+2*VBR_LEN+VBR_BYTES],64
+        mov     dword ptr [esi+2*VBR_LEN+VBR_FROM],OFFSET vt_bss + BS_LINE + 512
+        mov     ecx,3
+        mov     eax,VB_PUT
+        int     21h
+        jc      t13_bad
+        ; ...and one long run
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_AT],T13_LONG
+        mov     dword ptr [esi+VBR_BYTES],BS_LINELEN
+        mov     dword ptr [esi+VBR_FROM],OFFSET vt_bss + BS_LINE
+        mov     ecx,1
+        mov     eax,VB_PUT
+        int     21h
+        jc      t13_bad
+        ; ...and as many runs as one call takes
+        mov     esi,OFFSET vt_bss + BS_RUNS
+        xor     ecx,ecx
+t13_many:
+        mov     eax,ecx
+        imul    eax,eax,T13_STEP
+        add     eax,T13_FIRST
+        mov     dword ptr [esi+VBR_AT],eax
+        mov     dword ptr [esi+VBR_BYTES],16
+        mov     eax,ecx
+        shl     eax,4
+        add     eax,OFFSET vt_bss + BS_LINE + 1024
+        mov     dword ptr [esi+VBR_FROM],eax
+        add     esi,VBR_LEN
+        inc     ecx
+        cmp     ecx,VBK_MAXRUNS
+        jb      t13_many
+        mov     esi,OFFSET vt_bss + BS_RUNS
+        mov     ecx,VBK_MAXRUNS
+        mov     eax,VB_PUT
+        int     21h
+        jc      t13_bad
+        mov     byte ptr [vt_bset],1
+        ; read back through the frame buffer, when the mode has one:
+        ; the mode set again with it, and the screen kept
+        test    word ptr [vt_bss + BS_BMI + VMI_ATTR],VMA_LFB
+        jz      t13_blind
+        movzx   ebx,word ptr [vt_bmode]
+        or      ebx,VBM_LFB OR VBM_KEEP
+        mov     eax,VB_SET
+        int     21h
+        jc      t13_bad
+        mov     byte ptr [vt_blfb],1
+        push    es
+        mov     es,ax
+        mov     esi,OFFSET vt_bss + BS_LINE
+        xor     edi,edi
+        mov     ecx,256
+        repe    cmpsb
+        jne     t13_diff
+        mov     esi,OFFSET vt_bss + BS_LINE + 256
+        mov     edi,T13_ACROSS
+        mov     ecx,32
+        repe    cmpsb
+        jne     t13_diff
+        mov     esi,OFFSET vt_bss + BS_LINE + 512
+        mov     edi,dword ptr [vt_bscreen]
+        sub     edi,64
+        mov     ecx,64
+        repe    cmpsb
+        jne     t13_diff
+        mov     esi,OFFSET vt_bss + BS_LINE
+        mov     edi,T13_LONG
+        mov     ecx,BS_LINELEN
+        repe    cmpsb
+        jne     t13_diff
+        xor     ebx,ebx
+t13_each:
+        mov     esi,ebx
+        shl     esi,4
+        add     esi,OFFSET vt_bss + BS_LINE + 1024
+        mov     edi,ebx
+        imul    edi,edi,T13_STEP
+        add     edi,T13_FIRST
+        mov     ecx,16
+        repe    cmpsb
+        jne     t13_diff
+        inc     ebx
+        cmp     ebx,VBK_MAXRUNS
+        jb      t13_each
+        pop     es
+        call    good
+        mov     edx,OFFSET msg_bread
+        jmp     t13_say
+t13_diff:
+        pop     es
+        jmp     t13_bad
+t13_blind:
+        call    good
+        mov     edx,OFFSET msg_bblind
+t13_say:
+        push    edx
+        mov     edx,OFFSET msg_bmode
+        call    puts
+        movzx   eax,word ptr [vt_bmode]
+        mov     cl,4
+        call    puthex
+        pop     edx
+        call    puts
+        jmp     t14
+t13_small:
+        mov     eax,VB_RESTORE                  ; a screen too small for
+        int     21h                             ; the runs
+t13_skip:
+        call    skipped
+        mov     edx,OFFSET msg_nobank
+        call    puts
+        jmp     t14
+t13_bad:
+        call    bad
+
+;--- 14: VBF_PUT's refusals -------------------------------------------
+t14:
+        mov     edx,OFFSET msg_t14
+        call    puts
+        cmp     byte ptr [vt_bset],0
+        je      t14_skip
+        ; with a frame buffer mode on the screen there is nothing for
+        ; VBF_PUT to draw in
+        cmp     byte ptr [vt_blfb],0
+        je      t14_again
+        mov     word ptr [vt_want],ERR_VBEFAIL
+        mov     esi,OFFSET vt_runs
+        mov     ecx,1
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+t14_again:
+        movzx   ebx,word ptr [vt_bmode]
+        or      ebx,VBM_KEEP
+        mov     eax,VB_SET
+        int     21h
+        jc      t14_bad
+        mov     word ptr [vt_want],ERR_BADDATA
+        mov     esi,OFFSET vt_runs
+        mov     eax,dword ptr [vt_bscreen]
+        sub     eax,8
+        mov     dword ptr [esi+VBR_AT],eax      ; sixteen bytes, eight of
+        mov     dword ptr [esi+VBR_BYTES],16    ; them past the screen
+        mov     dword ptr [esi+VBR_FROM],OFFSET vt_bss + BS_LINE
+        mov     ecx,1
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_AT],0FFFFFFF8h       ; an end that wraps
+        mov     ecx,1
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_AT],0
+        mov     ecx,VBK_MAXRUNS + 1             ; more than a call takes
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+        mov     word ptr [vt_want],ERR_ACCESS
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_FROM],0FFFFF000h     ; bytes nowhere in
+        mov     ecx,1                                   ; the slot
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+        mov     esi,0FFFFF000h                  ; ...and a list nowhere in it
+        mov     ecx,1
+        mov     eax,VB_PUT
+        call    try
+        jne     t14_bad
+        mov     esi,OFFSET vt_runs              ; no runs is not an error
+        xor     ecx,ecx
+        mov     eax,VB_PUT
+        int     21h
+        jc      t14_bad
+        ; a child's mode 13h, and this one back after it for VBF_PUT
+        mov     dword ptr [vt_xtail],OFFSET tail_n
+        call    child
+        jc      t14_bad
+        cmp     al,CHILD_N
+        jne     t14_bad
+        call    getmode
+        jc      t14_bad
+        movzx   ebx,word ptr [vt_bmode]
+        cmp     eax,ebx
+        jne     t14_bad
+        mov     esi,OFFSET vt_runs
+        mov     dword ptr [esi+VBR_AT],0
+        mov     dword ptr [esi+VBR_BYTES],16
+        mov     dword ptr [esi+VBR_FROM],OFFSET vt_bss + BS_LINE
+        mov     ecx,1
+        mov     eax,VB_PUT
+        int     21h
+        jc      t14_bad
+        mov     eax,VB_RESTORE
+        int     21h
+        jc      t14_bad
+        call    getmode
+        cmp     eax,dword ptr [vt_start]
+        jne     t14_bad
+        call    good
+        jmp     t_end
+t14_skip:
+        call    skipped
+        jmp     t_end
+t14_bad:
         call    bad
 
 ;--- the result -------------------------------------------------------
@@ -763,6 +1053,7 @@ vl_have:
         call    putz
 vl_noname:
         call    crlf
+        call    putbios
         call    crlf
         mov     esi,dword ptr [vt_bss + BS_INFO + VBI_MODES]
 vl_each:
@@ -820,6 +1111,10 @@ vl_gfx:
         jmp     vl_eol
 vl_banked:
         mov     edx,OFFSET msg_banked
+        test    dword ptr [edi+VMI_KERNEL],VMK_BANKED
+        jz      vl_bsay
+        mov     edx,OFFSET msg_window
+vl_bsay:
         call    puts
         jmp     vl_eol
 vl_nohw:
@@ -834,6 +1129,8 @@ vl_eol:
         pop     esi
         jmp     vl_each
 vl_done:
+        call    crlf
+        call    putchip
         xor     al,al
         jmp     vt_quit
 
@@ -1110,14 +1407,149 @@ p3_each:
 ;--- getinfo - VBF_INFO into BS_INFO.  CF and AX = the error. ---------
 getinfo:
         push    edi
+        push    edx
         mov     eax,VB_INFO
         mov     edi,OFFSET vt_bss + BS_INFO
-        int     21h
-        pop     edi
+        xor     edx,edx                         ; the BIOS's own version
+        int     21h                             ; comes back here
         jc      gi_out
         mov     word ptr [vt_ver],ax
         mov     dword ptr [vt_nmodes],ecx
+        or      edx,edx
+        jnz     gi_bios
+        mov     edx,eax
+gi_bios:
+        mov     word ptr [vt_biosver],dx
+        clc
 gi_out:
+        pop     edx
+        pop     edi
+        ret
+
+;--- putbios - "the BIOS is VBE 1.2", when that is not what VBF_INFO
+;--- said: the linear modes are the kernel's then.
+putbios:
+        pushad
+        mov     ax,word ptr [vt_biosver]
+        cmp     ax,word ptr [vt_ver]
+        je      pb_out
+        mov     edx,OFFSET msg_bios
+        call    puts
+        movzx   eax,byte ptr [vt_biosver+1]
+        call    putdec
+        mov     dl,'.'
+        call    putc
+        movzx   eax,byte ptr [vt_biosver]
+        call    putdec
+        mov     edx,OFFSET msg_bios2
+        call    puts
+pb_out:
+        popad
+        ret
+
+;--- putchip - what the kernel found of the card itself (VBF_CHIP): the
+;--- card, its memory, and whether that memory is a frame buffer.
+;--- Nothing when there is no such card.
+putchip:
+        pushad
+        mov     eax,VB_CHIP
+        mov     edi,OFFSET vt_bss + BS_PAL
+        int     21h
+        jc      pch_out
+        mov     edi,OFFSET vt_bss + BS_PAL
+        cmp     dword ptr [edi+VCI_STATE],VCS_MAYBE
+        jb      pch_out
+        mov     edx,OFFSET msg_card
+        call    puts
+        movzx   eax,word ptr [edi+VCI_ID]
+        mov     cl,4
+        call    puthex
+        mov     dl,':'
+        call    putc
+        movzx   eax,word ptr [edi+VCI_ID+2]
+        mov     cl,4
+        call    puthex
+        mov     edx,OFFSET msg_memat
+        call    puts
+        mov     eax,dword ptr [edi+VCI_BASE]
+        mov     cl,8
+        call    puthex
+        mov     edx,OFFSET msg_hcomma
+        call    puts
+        mov     eax,dword ptr [edi+VCI_SIZE]
+        shr     eax,10
+        call    putdec
+        mov     dl,'K'
+        call    putc
+        call    crlf
+        mov     eax,dword ptr [edi+VCI_STATE]
+        cmp     eax,VCS_GOOD
+        je      pch_good
+        cmp     eax,VCS_BAD
+        je      pch_bad
+        mov     edx,OFFSET msg_untried
+        call    puts
+        jmp     pch_out
+pch_good:
+        mov     edx,OFFSET msg_fbasis
+        cmp     dword ptr [edi+VCI_HOW],VCA_SWITCH
+        jne     pch_say
+        mov     edx,OFFSET msg_fbsw
+        call    puts
+        call    pch_reg
+        mov     edx,OFFSET msg_crlf
+pch_say:
+        call    puts
+        jmp     pch_out
+pch_bad:
+        mov     edx,OFFSET msg_fbno
+        call    puts
+        mov     eax,dword ptr [edi+VCI_WHY]
+        call    putdec
+        mov     edx,OFFSET msg_inmode
+        call    puts
+        mov     eax,dword ptr [edi+VCI_MODE]
+        mov     cl,4
+        call    puthex
+        mov     dl,'h'
+        call    putc
+        call    crlf
+        xor     ebx,ebx
+pch_row:
+        mov     edx,OFFSET msg_saw      ; three to a line
+        call    puts
+        mov     esi,3
+pch_seen:
+        mov     eax,dword ptr [edi+VCI_SEEN+ebx*4]
+        mov     cl,8
+        call    puthex
+        mov     dl,' '
+        call    putc
+        inc     ebx
+        dec     esi
+        jnz     pch_seen
+        call    crlf
+        cmp     ebx,VCI_SEENS
+        jb      pch_row
+        mov     edx,OFFSET msg_regis
+        call    puts
+        call    pch_reg
+        call    crlf
+pch_out:
+        popad
+        ret
+; the switch's register as it was found, and with the switch on
+pch_reg:
+        movzx   eax,byte ptr [edi+VCI_REG]
+        mov     cl,2
+        call    puthex
+        mov     edx,OFFSET msg_hcomma
+        call    puts
+        movzx   eax,byte ptr [edi+VCI_REG+1]
+        mov     cl,2
+        call    puthex
+        mov     dl,'h'
+        call    putc
         ret
 
 ;--- getmode - EAX = the mode 4F03h says is set, its number only.  CF
@@ -1185,6 +1617,54 @@ ff_bad:
         pop     es
         popad
         stc
+        ret
+
+;---------------------------------------------------------------------
+; pickbank - the listed mode VBF_PUT can draw in (VMK_BANKED) that
+;            suits checks 13 and 14 best - 640x480 at 8 bits, or any at
+;            8 bits, or any at all - into vt_bmode, its 4F01h block
+;            into BS_BMI.  CF if there is none.
+;---------------------------------------------------------------------
+pickbank:
+        pushad
+        mov     dword ptr [vt_best],0
+        mov     esi,dword ptr [vt_bss + BS_INFO + VBI_MODES]
+pkb_each:
+        movzx   ecx,word ptr [esi]
+        cmp     ecx,0FFFFh
+        je      pkb_done
+        mov     eax,VB_MODE
+        mov     edi,OFFSET vt_bss + BS_MI
+        int     21h
+        jc      pkb_next
+        test    dword ptr [edi+VMI_KERNEL],VMK_BANKED
+        jz      pkb_next
+        mov     eax,1
+        cmp     byte ptr [edi+VMI_BPP],8
+        jne     pkb_score
+        mov     eax,2
+        cmp     word ptr [edi+VMI_XRES],640
+        jne     pkb_score
+        cmp     word ptr [edi+VMI_YRES],480
+        jne     pkb_score
+        mov     eax,3
+pkb_score:
+        cmp     eax,dword ptr [vt_best]
+        jbe     pkb_next
+        mov     dword ptr [vt_best],eax
+        mov     word ptr [vt_bmode],cx
+        push    esi
+        mov     esi,edi
+        mov     edi,OFFSET vt_bss + BS_BMI
+        mov     ecx,VMI_LEN / 4
+        rep     movsd
+        pop     esi
+pkb_next:
+        add     esi,2
+        jmp     pkb_each
+pkb_done:
+        cmp     dword ptr [vt_best],1           ; CF if nothing scored
+        popad
         ret
 
 ;--- try - INT 21h with the registers as they are.  ZF if it failed with
@@ -1538,6 +2018,8 @@ msg_t9      db  ' 9 VGA mode 13h: the 64K window at A0000h ............. ','$'
 msg_t10     db  '10 VBF_RESTORE: the first mode back, SEL_VBE empty .... ','$'
 msg_t11     db  '11 a child leaves a mode set: the first one back ...... ','$'
 msg_t12     db  '12 a child faults in its mode: the first one back ..... ','$'
+msg_t13     db  '13 VBF_PUT: a mode drawn through the BIOS''s window .... ','$'
+msg_t14     db  '14 VBF_PUT refused, with the right errors ............. ','$'
 msg_vbe     db  '     VBE ','$'
 msg_comma   db  ', ','$'
 msg_kcomma  db  'K, ','$'
@@ -1549,6 +2031,18 @@ msg_refn    db  '     the BIOS will not describe ','$'
 msg_refof   db  ' of its ','$'
 msg_refm    db  ' modes',13,10,'$'
 msg_vbe1    db  '     VBE 1.x: no linear frame buffer before VBE 2.0',13,10,'$'
+msg_bios    db  '     the BIOS is VBE ','$'
+msg_bios2   db  ': its modes are banked, a linear one is the kernel',39,'s',13,10,'$'
+msg_card    db  '     card: PCI ','$'
+msg_memat   db  ', memory at ','$'
+msg_hcomma  db  'h, ','$'
+msg_untried db  '     that memory has not been tried as a frame buffer',13,10,'$'
+msg_fbasis  db  '     that memory is the frame buffer, as the BIOS left the chip',13,10,'$'
+msg_fbsw    db  '     that memory is the frame buffer with the chip',39,'s switch on: ','$'
+msg_fbno    db  '     that memory is not the frame buffer: reason ','$'
+msg_inmode  db  ', mode ','$'
+msg_saw     db  '     read ','$'
+msg_regis   db  '     register ','$'
 msg_novbe   db  'no VBE',13,10,13,10,'VBETEST: this BIOS has no VBE, so nothing was tested',13,10,'$'
 msg_novbe2  db  'This BIOS has no VBE.',13,10,'$'
 msg_vbe2    db  'VBE ','$'
@@ -1558,6 +2052,11 @@ msg_bits    db  ' bits','$'
 msg_text    db  'text ','$'
 msg_lfbat   db  '  frame buffer at ','$'
 msg_banked  db  '  banked only','$'
+msg_window  db  '  through the BIOS''s window','$'
+msg_bmode   db  '     mode ','$'
+msg_bread   db  'h: drawn through the window, read back through the frame buffer',13,10,'$'
+msg_bblind  db  'h: drawn through the window; it has no frame buffer to read back through',13,10,'$'
+msg_nobank  db  '     no mode the BIOS''s window can draw in',13,10,'$'
 msg_nohw    db  'not on this hardware','$'
 msg_refused db  'the BIOS will not describe it','$'
 msg_noshow  db  'No mode with a linear frame buffer to show.',13,10,'$'
@@ -1596,16 +2095,23 @@ vt_size     dd  0
 vt_pitch    dd  0
 vt_best     dd  0
 vt_bytes    dd  0
+vt_bscreen  dd  0                       ; one screen of 13's mode
+vt_runs     db  3 * VBR_LEN dup (0)     ; VBF_PUT's list
 vt_y        dd  0
 vt_r        dd  0
 vt_g        dd  0
 vt_b        dd  0
 vt_ver      dw  0
+vt_biosver  dw  0                       ; the BIOS's own, when VBF_INFO's
+                                        ; is the kernel's 2.0
 vt_tmode    dw  0FFFFh
+vt_bmode    dw  0FFFFh                  ; the mode 13 and 14 draw in
 vt_want     dw  0
 vt_fails    db  0
 vt_nolfb    db  0
 vt_set      db  0
+vt_bset     db  0                       ; 13 set its mode and drew in it
+vt_blfb     db  0                       ; ...and left a frame buffer mode
 vt_pref     db  0
 vt_direct   db  0                       ; standard output is a file
 vt_results  db  16 dup('$')

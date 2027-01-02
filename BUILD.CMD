@@ -2192,6 +2192,15 @@ wasm -q -i=..\INC vbetest.asm                    || goto :fail
 wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\VBETEST.EXE file vbetest.obj || goto :fail
 cd ..
 
+echo === MODESCAN.COM (what a video BIOS's own mode numbers are) ===
+rem Every mode from 13h to 7Fh set and asked what it is, into
+rem MODESCAN.TXT: how the rows of DOS\VTABLE.INC were measured, and
+rem how the rows for another card would be.  Not one of RUNTESTS's.
+cd TOOLS
+wasm -q -i=..\INC modescan.asm                   || goto :fail
+wlink form raw bin name ..\BIN\TESTS\MODESCAN.COM file modescan.obj order clname CODE offset=0x100 || goto :fail
+cd ..
+
 echo === TESTBLK.SYS (a BLOCK device driver: a 32K RAM disk) ===
 rem The block half of DEVICE= is a different job from the character
 rem half - a unit is a drive letter, not a name - and this is what it

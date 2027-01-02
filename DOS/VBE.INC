@@ -34,11 +34,31 @@
 ; while 4F07h shows this one; when the processor has no 4MB pages and
 ; the pool of device tables will not stretch that far, one screen.
 ;
-; ONLY THE LINEAR FRAME BUFFER.  A VBE mode set here must ask for it
-; (VBM_LFB): a banked mode would want 4F05h for every 64K drawn, and
-; each one a trip to real mode.  VGA modes are allowed for mode 13h's
-; sake, which gets the 64K window at A0000h - and for the text modes,
-; which are how a program goes back to one.
+; ONLY A LINEAR FRAME BUFFER IS HANDED OVER.  A VBE mode that is to be
+; drawn in through SEL_VBE must ask for it (VBM_LFB): the window of a
+; banked mode would want 4F05h for every 64K drawn, each one a trip to
+; real mode, and a program cannot make that trip.  VGA modes are
+; allowed for mode 13h's sake, which gets the 64K window at A0000h -
+; and for the text modes, which are how a program goes back to one.
+;
+; THE BUFFER NEED NOT BE THE BIOS'S.  A VBE 1.2 BIOS has banked modes
+; only, but a PCI card of its time has all of its memory at a base
+; address register all the same.  VCHIP.INC finds that memory and
+; proves it; VBF_MODE then says the BIOS's modes have a linear frame
+; buffer there, and VBF_SET sets them as the BIOS knows them - banked -
+; and describes SEL_VBE over the card's memory (vap_vbe, vbe_chip).
+;
+; AND A MODE WITH NO SUCH BUFFER CAN STILL BE DRAWN IN, though not
+; through SEL_VBE.  Set without VBM_LFB, a VBE mode is set as the BIOS
+; has it, and VBF_PUT copies the program's bytes into it through the
+; BIOS's window - many runs to a call, so that the trips to real mode
+; are few (VBANK.INC).  That is for the cards the paragraph above does
+; not reach: the ISA and local bus ones.
+;
+; AND A BIOS WITH NO VBE MAY STILL HAVE SUCH MODES, under numbers of
+; its maker's own.  For the chips VTABLE.INC knows, vbe_ctl and
+; vbe_minfo answer as a VBE 1.2 BIOS would, and the mode is set and
+; its bank moved by that file's routines: everything above holds.
 ;
 ; WHAT A PROGRAM SETS, ITS EXIT PUTS BACK.  4Ch, and a fault, call
 ; vbe_exit for the program that is ending: the shell would otherwise
@@ -84,10 +104,15 @@ fF1_vbe:
         je      vpl_go
         cmp     eax,VBF_BIOS
         je      vbb_go
+        cmp     eax,VBF_CHIP
+        je      vcq_go                          ; VCHIP.INC
+        cmp     eax,VBF_PUT
+        je      vbp_go                          ; VBANK.INC
         jmp     i21_unsup
 
 ;---------------------------------------------------------------------
-; VBF_INFO - EDI -> VBI_LEN bytes.  -> EAX = the version, ECX = modes.
+; VBF_INFO - EDI -> VBI_LEN bytes.  -> EAX = the version, ECX = modes,
+;            EDX = the version the BIOS gave.
 ;
 ; The block as the BIOS gave it, up to its reserved area; past that it
 ; is this routine's: the mode list at VBI_RESERVED and the strings at
@@ -95,13 +120,18 @@ fF1_vbe:
 ; the program's own pointers to them.  A VBE 1.x block has no vendor,
 ; product or revision - those bytes were reserved then and are not
 ; pointers - so they come back 0.
+;
+; A BIOS older than 2.0 on a card whose memory VCHIP.INC found is
+; said to be 2.0, in the block and in EAX: a program looks for linear
+; modes only from there on, and VBF_MODE has them to show.
 ;---------------------------------------------------------------------
 vin_go:
         mov     ecx,VBI_LEN
         call    cbuf_di
         jc      buf_deny
         call    vbe_ctl                         ; the block, in XFER_BUF
-        jc      i21_fail
+        call    dl_cppay                        ; (VTABLE.INC's first may
+        jc      i21_fail                        ; have set modes: the font)
         mov     edi,[ebp+F_EDI]
         push    edi
         xor     eax,eax
@@ -165,6 +195,22 @@ vin_old:
         mov     dword ptr [edi+VBI_PRODREV],eax
 vin_done:
         movzx   eax,word ptr [edi+VBI_VERSION]
+        mov     [ebp+F_EDX],eax
+        cmp     dword ptr [vtb_chip],0          ; the kernel's own block
+        je      vin_bios                        ; (VTABLE.INC): the BIOS
+        mov     dword ptr [ebp+F_EDX],0         ; gave no version
+vin_bios:
+        cmp     eax,0200h
+        jae     vin_ver
+        call    vch_find
+        cmp     byte ptr [vch_state],VCS_MAYBE
+        je      vin_newer
+        cmp     byte ptr [vch_state],VCS_GOOD
+        jne     vin_ver
+vin_newer:
+        mov     eax,0200h
+        mov     word ptr [edi+VBI_VERSION],ax
+vin_ver:
         mov     [ebp+F_EAX],eax
         jmp     i21_ok
 
@@ -197,25 +243,52 @@ vis_out:
 
 ;---------------------------------------------------------------------
 ; VBF_MODE - CX = a mode, EDI -> VMI_LEN bytes: 4F01h's block.
+;
+; A mode the BIOS gives no linear frame buffer is given the card's own
+; memory as one when there is such memory and it has been proved
+; (vch_ready, which proves it the first time - a mode set, and so a
+; font owed).  VMI_KERNEL is written here whatever the BIOS left in
+; it: VMK_CHIP for such a mode, VMK_BANKED for one VBF_SET will set
+; without VBM_LFB for VBF_PUT to draw in (vbk_fits).
 ;---------------------------------------------------------------------
 vmq_go:
         mov     ecx,VMI_LEN
         call    cbuf_di
         jc      buf_deny
         call    vbe_ctl
+        call    dl_cppay                        ; as in vin_go
         jc      i21_fail
         movzx   ecx,word ptr [ebp+F_ECX]
         call    vbe_minfo
         jc      i21_fail
+        xor     edx,edx                         ; EDX = the VMK_* bits
+        cmp     word ptr [ebp+F_ECX],100h       ; a VGA mode on the list is
+        jb      vmq_give                        ; the BIOS's to describe
+        call    vch_native
+        jnc     vmq_bank
+        call    vch_ready
+        jc      vmq_bank
+        or      word ptr ds:[XFER_BUF+VMI_ATTR],VMA_LFB
+        mov     eax,dword ptr [vch_base]
+        mov     dword ptr ds:[XFER_BUF+VMI_PHYS],eax
+        or      edx,VMK_CHIP
+vmq_bank:
+        call    vbk_fits
+        jc      vmq_give
+        or      edx,VMK_BANKED
+vmq_give:
+        mov     dword ptr ds:[XFER_BUF+VMI_KERNEL],edx
         mov     esi,XFER_BUF
         mov     edi,[ebp+F_EDI]
         mov     ecx,VMI_LEN / 4
         rep     movsd
+        call    dl_cppay
         jmp     i21_ok
 
 ;---------------------------------------------------------------------
 ; VBF_SET - EBX = the mode -> EAX = SEL_VBE, ECX = the bytes it covers,
-;           EDX = bytes per scan line.
+;           EDX = bytes per scan line.  A VBE mode without VBM_LFB is
+;           set for VBF_PUT to draw in: EAX = 0, ECX = one screen.
 ;
 ; The mode is checked here and set by vbe_apply.  Only when it has been
 ; set is anything remembered: the mode that was there before, if this
@@ -231,13 +304,10 @@ vsm_go:
         mov     eax,ebx
         and     eax,VBM_MODE
         cmp     eax,100h
-        jae     vsm_vbe
+        jae     vsm_ok                          ; a VBE mode: with VBM_LFB,
+                                                ; or through its window
         test    ebx,VBM_LFB                     ; a VGA mode has no linear
         jnz     vsm_bad                         ; frame buffer to ask for
-        jmp     vsm_ok
-vsm_vbe:
-        test    ebx,VBM_LFB                     ; and a VBE mode has nothing
-        jz      vsm_bad                         ; else here
 vsm_ok:
         cmp     word ptr [vbe_cur],VBE_NONE
         jne     vsm_found
@@ -394,7 +464,10 @@ vbb_go:
         ja      i21_unsup
 vbb_ask:
         call    vbe_ctl
+        call    dl_cppay                        ; as in vin_go
         jc      i21_fail
+        cmp     dword ptr [vtb_chip],0
+        jne     vbb_table
         add     eax,4F00h
         call    vbe_frame
         mov     eax,[ebp+F_EBX]
@@ -412,6 +485,23 @@ vbb_ask:
         mov     [ebp+F_ECX],eax
         mov     eax,dword ptr ds:[RMR_EDX]
         mov     [ebp+F_EDX],eax
+        jmp     i21_ok
+
+        ; A BIOS WITH NO VBE (VTABLE.INC) has none of these.  03h is
+        ; answered here: the mode VBF_SET set for VBF_PUT, as VESA
+        ; numbers it, or else the BIOS's own mode byte.
+vbb_table:
+        cmp     al,03h
+        mov     ax,ERR_VBEFAIL
+        jne     i21_fail
+        movzx   eax,byte ptr ds:[BDA_VMODE]
+        and     al,7Fh
+        cmp     byte ptr [vbk_on],0
+        je      vbb_told
+        movzx   eax,word ptr [vbe_cur]
+        and     eax,VBM_MODE
+vbb_told:
+        mov     [ebp+F_EBX],eax
         jmp     i21_ok
 
 ;=====================================================================
@@ -462,11 +552,17 @@ vex_out:
 ; first, because a mode that is set and cannot be drawn in is worse
 ; than one that was refused; and SEL_VBE is described last, so that a
 ; refusal leaves it describing the mode that is still on the screen.
+; The chip's switch is part of that mode (VCHIP.INC): it goes off
+; before the BIOS is asked, and a refusal that left the mode on the
+; screen puts it on again.
 ;=====================================================================
 vbe_apply:
         push    ebx
         push    esi
         push    edi
+        mov     al,byte ptr [vch_lit]
+        mov     byte ptr [vbe_relit],al         ; for a refusal
+        call    vch_off                         ; the chip as the BIOS left it
         cmp     bx,VBE_NONE
         je      vap_text
         mov     eax,ebx
@@ -519,26 +615,35 @@ vap_none:
         xor     edx,edx
         jmp     vap_ok
 
-        ; A VBE MODE, with its linear frame buffer.
+        ; A VBE MODE, with its linear frame buffer: the BIOS's, or when
+        ; the BIOS has none for it the card's own memory (VCHIP.INC).
+        ; There the mode is set as the BIOS knows it, without VBM_LFB.
+        ; vch_ready may set modes of its own, and vbe_want with them,
+        ; so that is written after it.
 vap_vbe:
-        mov     dword ptr [vbe_want],ebx
         mov     esi,eax                         ; the mode number
         call    vbe_ctl
         jc      vap_fail                        ; AX = ERR_NOVBE
-        mov     ax,ERR_VBEFAIL
-        cmp     word ptr [vbe_ver],0200h        ; no linear buffer before 2.0
-        jb      vap_fail
         mov     ecx,esi
         call    vbe_minfo
         jc      vap_fail
+        test    ebx,VBM_LFB
+        jz      vap_bank
+        call    vch_native
+        jnc     vap_bios
+        call    vch_ready
         mov     ax,ERR_VBEFAIL
-        mov     cx,word ptr ds:[XFER_BUF+VMI_ATTR]
-        and     cx,VMA_HW OR VMA_LFB
-        cmp     cx,VMA_HW OR VMA_LFB
-        jne     vap_fail
+        jc      vap_fail
+        mov     dword ptr [vbe_want],ebx
+        and     dword ptr [vbe_want],NOT VBM_LFB
+        mov     byte ptr [vbe_chip],1
+        mov     ebx,dword ptr [vch_base]
+        jmp     short vap_sized
+vap_bios:
+        mov     dword ptr [vbe_want],ebx
+        mov     byte ptr [vbe_chip],0
         mov     ebx,dword ptr ds:[XFER_BUF+VMI_PHYS]
-        or      ebx,ebx
-        jz      vap_fail
+vap_sized:
 
         ; Bytes per scan line - VBE 3.0 gives the linear buffer's its own
         ; field, which may differ from the banked one.
@@ -551,10 +656,17 @@ vap_vbe:
 vap_pitch:
         movzx   edi,word ptr ds:[XFER_BUF+VMI_YRES]
         imul    edi,edx                         ; EDI = one screen
+        mov     ax,ERR_VBEFAIL
         or      edi,edi
         jz      vap_fail                        ; no lines, or no pitch
         movzx   ecx,word ptr [vbe_mem64]
         shl     ecx,16                          ; ECX = all of video memory
+        cmp     byte ptr [vbe_chip],0
+        je      vap_all
+        cmp     ecx,dword ptr [vch_size]        ; ...that the card's register
+        jbe     vap_all                         ; decodes
+        mov     ecx,dword ptr [vch_size]
+vap_all:
         cmp     ecx,edi
         jae     vap_most
         mov     ecx,edi
@@ -581,17 +693,55 @@ vap_mapped:
         pop     ecx
         mov     ax,ERR_VBEFAIL
         jc      vap_fail
+        cmp     byte ptr [vbe_chip],0
+        je      vap_desc
+        call    vch_on                          ; the chip's switch, if the
+vap_desc:                                       ; memory is behind one
         call    vbe_desc
         mov     eax,SEL_VBE
 vap_ok:
+        mov     byte ptr [vbk_on],0             ; not a mode VBF_PUT draws in
+vap_banked:
         pop     edi
         pop     esi
         pop     ebx
         clc
         ret
+        ; A VBE MODE THROUGH THE BIOS'S WINDOW (VBANK.INC): set as the
+        ; BIOS has it, with nothing for SEL_VBE to describe.  EBX has
+        ; the mode and VBM_KEEP only.
+vap_bank:
+        call    vbk_fits
+        mov     ax,ERR_VBEFAIL
+        jc      vap_fail
+        cmp     dword ptr [vtb_chip],0          ; a BIOS with no VBE: under
+        je      vap_4f02                        ; its own number for the
+        call    vtb_set                         ; mode (VTABLE.INC), and like
+        jc      vap_refused                     ; a VGA mode it says nothing
+        jmp     short vap_took                  ; of what a refusal left
+vap_4f02:
+        mov     eax,4F02h
+        call    vbe_frame
+        mov     dword ptr ds:[RMR_EBX],ebx
+        call    vbe_int10
+        mov     ax,ERR_VBEFAIL
+        jc      vap_fail
+vap_took:
+        call    vbk_take                        ; ECX = one screen, EDX =
+        call    vbe_empty                       ; bytes per scan line
+        xor     eax,eax
+        jmp     vap_banked
+        ; A VGA mode the BIOS did not take says nothing of what it
+        ; left: the switch stays off.  Every other refusal left the
+        ; mode that was there.
 vap_refused:
         mov     ax,ERR_VBEFAIL
+        jmp     short vap_gone
 vap_fail:
+        cmp     byte ptr [vbe_relit],0
+        je      vap_gone
+        call    vch_on                          ; AX is kept
+vap_gone:
         pop     edi
         pop     esi
         pop     ebx
@@ -655,6 +805,7 @@ vbe_savetext:
 ;               Set the mode, and for a text mode of more than 25 rows
 ;               the font that gave them: the 8x8 for 40 or more (43 or
 ;               50), the 8x14 for fewer (28).  Everything preserved.
+;               Bit 7 of AL keeps video memory, as the BIOS has it.
 ;
 ; For VBF_RESTORE and a native program's exit (vap_text), and for a
 ; DOS box the kernel is ending (vdm_scrtext).  AL may be a graphics
@@ -664,6 +815,8 @@ vbe_savetext:
 ;---------------------------------------------------------------------
 vbe_textset:
         pushad
+        call    vch_off                         ; the chip as the BIOS left it
+        mov     byte ptr [vbk_on],0             ; and no mode of VBF_PUT's
         mov     byte ptr [dl_cpowed],1
         mov     bl,ah
         movzx   eax,al                          ; AH = 00h: set the mode
@@ -672,6 +825,13 @@ vbe_textset:
         mov     al,10h
         call    dword ptr ds:[IOS_REALINT]
         pop     eax
+        test    al,80h
+        jz      vts_mode
+        ; the BIOS remembers that memory was kept and says so with the
+        ; mode from then on (AH = 0Fh): the mode is an ordinary one again
+        and     byte ptr ds:[BDA_VINFO],7Fh
+vts_mode:
+        and     al,7Fh
         cmp     al,3
         jbe     vts_rows
         cmp     al,7
@@ -754,9 +914,17 @@ vig_text:
 ;
 ; A kilobyte is cleared and not the 512 bytes the block is, because
 ; there are BIOSes that write past it.
+;
+; A BIOS with no VBE is asked once.  If its card is one whose own
+; modes VTABLE.INC knows (vtb_find, which reads the ROM, and for a
+; card it knows sets those modes to prove them and puts the screen
+; back - a font owed, dl_cppay), the block is made there, then and
+; every time after.
 ;---------------------------------------------------------------------
 vbe_ctl:
         pushad
+        cmp     dword ptr [vtb_chip],0
+        jne     vct_table
         mov     edi,XFER_BUF
         xor     eax,eax
         mov     ecx,VBI_LEN * 2 / 4
@@ -776,6 +944,15 @@ vbe_ctl:
         clc
         ret
 vct_none:
+        call    vtb_find
+        cmp     dword ptr [vtb_chip],0
+        je      vct_nochip
+vct_table:
+        call    vtb_ctl
+        popad
+        clc
+        ret
+vct_nochip:
         popad
         mov     ax,ERR_NOVBE
         stc
@@ -783,8 +960,10 @@ vct_none:
 
 ;--- vbe_minfo - ECX = a mode: 4F01h's block for it into XFER_BUF.  CF
 ;--- and AX = ERR_VBEFAIL if the BIOS will not.  Everything else
-;--- preserved.
+;--- preserved.  For a BIOS with no VBE the block is VTABLE.INC's.
 vbe_minfo:
+        cmp     dword ptr [vtb_chip],0
+        jne     vtb_minfo
         pushad
         mov     edi,XFER_BUF
         push    ecx
@@ -854,6 +1033,9 @@ _DDATA  SEGMENT
 ; Data
 ;=====================================================================
 vbe_want    dd  0                       ; the mode vap_vbe is setting
+vbe_chip    db  0                       ; ...1 if through the card's own
+                                        ; memory (VCHIP.INC)
+vbe_relit   db  0                       ; vbe_apply: the chip's switch was on
 vbe_cur     dw  VBE_NONE                ; the mode VBF_SET last set
 vbe_ver     dw  0                       ; 4F00h's version, last asked
 vbe_mem64   dw  0                       ; ...and its video memory, in 64K

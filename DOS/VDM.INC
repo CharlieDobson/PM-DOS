@@ -2163,8 +2163,13 @@ vdm_dtapsp:
 ;               the one before it.  Once at boot as well (dos_entry), so
 ;               that a mono card's 7 is there before any program runs.
 ;               Everything preserved.
+;
+; A DOS program reaches video memory at A0000h and B8000h, and a chip
+; whose linear memory the kernel switched on for a native program
+; (VCHIP.INC) may not answer there: the switch goes off here.
 ;=====================================================================
 vdm_txtkeep:
+        call    vch_off
         push    eax
         mov     al,byte ptr ds:[BDA_VMODE]
         and     al,7Fh

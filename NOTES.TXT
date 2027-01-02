@@ -53804,6 +53804,139 @@ VM's old ones kept as .bak-20270102-0317).  Copies of the two HD16s
 ran DIRTEST.BAT from C:\TESTS; a copy of each of the four booted to
 C:\>.  Not committed.
 
+256 COLORS ON A PCI CARD WHOSE BIOS IS VBE 1.2: THE CARD'S OWN MEMORY
+AS THE FRAME BUFFER (2027-01-02)
+
+Charlie, of the 5x86's Trident (PCI 1023:9660, "TGUI96xx", VBE 1.2,
+1024K, in the board's one PCI slot): "I like your other ways to
+detect cards as those seem to be the most forward-looking ...
+particularly the PCI and Chip ID methods."  And, with PCITEST.TXT,
+VBETEST.TXT and VBEL.TXT off that machine in BIN\TESTS: "Let's go
+ahead with the proposed changes."  This is the first of the three:
+PCI cards.  The banked copy for cards with no such memory (ISA, VLB)
+and the table of pre-VESA chips are next.
+  WHY THE PROGRAMS WERE IN 16 COLORS THERE.  DGFX (CMD\LIB\dgfx.c)
+draws 256 colors only into a linear frame buffer, and VBE.INC hands
+out only the ones a VBE 2.0 BIOS names.  VBEL.TXT: every mode of that
+BIOS is "banked only".  But PCITEST.TXT shows the card decoding 4MB
+of memory at FC000000h: all of video memory in one piece, whatever
+the BIOS says.
+  WHAT IS NEW: DOS\VCHIP.INC.  The BIOS still sets every mode - no
+CRTC is programmed here, so no table of timings and no UniVBE.
+  - vch_find: the first PCI function of class 03h that decodes
+memory, and its first memory base address register above 1MB that is
+at least as large as the video memory 4F00h reports.
+  - vch_test / vch_try, once a boot, at the first VBF_MODE (or
+VBF_SET) for a packed or direct mode of 8 bits or more: the mode is
+set (bit 15, memory kept), a pattern is written through the BIOS's
+window in bank 0 and another 64K further on, both are looked for at
+the register's address, two more go in that way and are looked for
+through the window, and the four bytes under each are put back.
+Then the screen that was there is put back: its mode set with bit 7,
+its cursors and cursor shape.  The text on the screen survives.  A
+card that fails is left alone and its modes stay "banked only".
+  - A chip that is not Trident, Cirrus or S3 is proved at the last
+four bytes of video memory as well.  86Box's Mach64 GX passed the
+first two places and then failed VBETEST: the top 16K of what it
+decodes is registers.  With the third place it is refused.
+  - The window may be two: some BIOSes (that Mach64, the ET4000/W32p)
+write through A and read through B.  Both are moved.
+  - The memory is there as the BIOS left the chip (the Tridents), or
+behind the chip's own switch: Trident CRTC 21h bit 5; Cirrus GD543x
+to GD5480 sequencer 07h bits 4-7 after 12h in sequencer 06h; S3 CRTC
+58h bit 4 with bits 0-1 for 4MB, after 48h/A5h in CRTC 38h/39h.  The
+switch is on only while a mode VBF_SET set through the card's memory
+is on the screen, and is off again before any BIOS mode set and
+before a DOS program starts (vbe_apply, vbe_textset, vdm_txtkeep).
+  - VBF_INFO reports 0200h while there is memory to try or proved,
+with the BIOS's own version in EDX; VBF_MODE adds VMA_LFB and
+VMI_PHYS to the modes the card's memory can serve; VBF_SET sets the
+BIOS's banked mode and describes SEL_VBE over the card's memory.
+  - VBF_CHIP (new, 21h/F1h AL=1Fh function 6): the VCI_* block - the
+card, its memory, how it was reached, why not, what the proof read.
+VBETEST prints it ("card: PCI ...", "that memory is the frame buffer
+...", or the reason and the nine readings).  RING3.INC passes its
+EDI as a pointer.
+  REVIEW (defect > effect > fix), all fixed before delivery:
+  - The switch was turned off by writing back the whole register as
+found > a BIOS write to it in between (another mode) would be undone
+> off now clears only the bits on added (vch_note, vch_less).
+  - Index and data ports were written with interrupts on > a handler
+that moved the index between the two would send the byte to another
+register > vch_swon and vch_swoff run with interrupts off.
+  - The switch was left alone when the proof found the memory there
+without it > a mode in which the BIOS leaves the switch off would
+draw into nothing > vch_on turns it on for every chip that has one.
+  - S3's switch asks for a 4MB window > a card with more would be
+offered memory the window does not reach > such a card is treated as
+an unknown chip (no switch, three places).
+  - A BIOS that refuses to set the proof's mode left the card to be
+tried again at every question > a mode set for each mode listed >
+three refusals and the card is refused (VCP_TRIES).
+  - The window's segment was accepted up to BFFFh > the last place
+of a 64K window could fall in the ROM > A000h to B000h only.
+  - The proof's text mode set (bit 7) left bit 7 of 40:87h set > AH
+= 0Fh and some 4F03h's report the mode with it from then on (the
+Mach64's VBETEST check 10) > vbe_textset clears it (BDA_VINFO).
+  TESTED, 86Box, hidden and with nothing typed (C:\Temp\pmk\vlfb,
+rig\v86.ps1 and cards.ps1: a copy of the VM's machine with the card
+swapped, a copy of HD16.IMG, the new PMDOS.SYS and VBETEST.EXE put
+in):
+  - VBE 1.2 BIOS, now with a linear frame buffer, all twelve VBETEST
+checks passed: Trident TGUI9440, 9660 and 9680 (as the BIOS left the
+chip); Cirrus GD5430, 5434, 5436 (the VM's card) and 5446 (switch
+01h -> F1h); S3 Trio32, Trio64, ViRGE/DX and the Stealth 3D 2000
+(switch 03h -> 13h).
+  - VBE 2.0 or 3.0 BIOS, unchanged and never tried: GD5480, Trio64V2,
+Voodoo 3.
+  - Refused, modes still "banked only", VBETEST's other checks
+passed: Mach64 GX and ET4000/W32p (reason 5: the memory does not show
+the patterns).
+  - No PCI bus (the DOS VM's 486 ISA board, rig\isa86.ps1, a 504MB
+disk): GD5434 ISA, S3 86C801, Trident 8900D - VBE 1.2, banked only,
+as before; Mach32 ISA has no VBE.
+  - CERULEAN C:\README.TXT: 800x600 in 256 colors on the TGUI9440,
+TGUI9660, GD5436 and Trio64 where it was 16 colors with the old
+kernel (screen shots; 29 colors against 14); 640x480 in 16 colors
+still on the Mach64.
+  - The text screen after the proof (VER, DIR /W, VBETEST /L, MEM):
+nothing lost, the prompt where it belongs, on the TGUI9660, GD5436,
+Trio64 and Mach64.
+  - The mirror's unchanged kernel was BIN's byte for byte.  PMDOS.SYS
+226,645 -> 230,936; VBETEST.EXE 5,807 -> 6,653.  SYMCASE.PL: nothing.
+  - RUNTESTS -All (rtpar): VBETEST moved on the seven main rows (the
+two "card:" lines; DOSBox-X's S3 is VBE 2.0 and is not tried), RMTEST
+by the free space and CACHETST's "a write is owed" 4 -> 5 on six
+rows.  CACHETST is the disk's layout, not the kernel: with the
+unchanged kernel it matched, and with the new one it matched too
+while the four .TXT files were still in the mirror's BIN\TESTS.
+Baselines re-recorded by a full -Update run WITHOUT HWPROBE.TXT,
+PCITEST.TXT, VBEL.TXT and VBETEST.TXT in BIN\TESTS (20 files), and a
+second run matched: 139 on each main row, 3 on the display rows.
+While those four files are in the tree's BIN\TESTS, RMFIND and RMTEST
+will differ there.  NLSTESTS: nine rows ok.
+  NOT TESTED: the 5x86 itself, or any real card.  The registers are
+from the chips' published descriptions and 86Box agrees; a real
+monitor will blink once at the first program that asks about a mode,
+when the proof sets one.  On the 5x86: VBETEST /L should say "frame
+buffer at FC000000h" for the 8-, 16- and 24-bit modes, and VBETEST's
+"card:" lines say how, or why not.
+  STILL 16 COLORS: a card with no PCI memory of its own (ISA, VLB),
+a PCI card that fails the proof, a BIOS with no VBE.  The next two
+steps.  HELP's "needs VBE 2.0" lines (20EXTERN.TXT, 21EXTERN.TXT,
+README.TXT) are unchanged until those are in.
+  DELIVERED: DOS\VCHIP.INC (new; git add -N, so a mirror gets it),
+DOS\VBE.INC, VDM.INC, RING3.INC, DOSMAIN.ASM, INC\PMDOS.INC,
+TOOLS\VBETEST.ASM; BIN\PMDOS.SYS and BIN\TESTS\VBETEST.EXE;
+IMAGES\SETUP: DISK1.IMG, DISK2.IMG, DISK3.IMG, SETUPUSB.IMG,
+PMDOSCD.ISO, MKIMG.CMD, and PMDOS.SYS and SETUP.INF in STAGE\ and CD\
+(the larger kernel moved PMDOS.386 to disk 2 and RTL8139.SYS to disk
+3); HD16.IMG and HD32.IMG in the tree and the VM, PMDOS.SYS and
+TESTS\VBETEST.EXE patched in place (the VM's old ones kept as
+.bak-20270102-0411); BASELINE (20 files).  Copies of the two HD16s
+passed VBETEST from C:\TESTS; a copy of each of the four booted to
+C:\>.  Not committed.
+
 CACERT.BND: EVERY ROOT TRUSTED FOR WEB SITES, 213 OF THEM (2027-01-02)
 
 Charlie: "Is there a way to update and include all trusted root
@@ -53897,3 +54030,338 @@ files patched in place (the VM's old ones kept as .bak-20270102-0434).
 A copy of the delivered HD16 loaded harica.gr in Cerulean, WGET
 verified shelteringoak.com and CHKDSK found nothing; a copy of HD32
 booted to C:\>.  Not committed.
+
+
+256 COLORS ON A VBE 1.2 CARD WITH NO MEMORY OF ITS OWN TO MAP: THE
+KERNEL COPIES THROUGH THE BIOS'S WINDOW (2027-01-02)
+
+The second of the three steps Charlie said to go ahead with (the first
+is "256 COLORS ON A PCI CARD WHOSE BIOS IS VBE 1.2" above).  An ISA or
+VESA local bus card has no base address register to find, and a PCI
+card can fail the proof (the Mach64 GX, the ET4000/W32p): their VBE
+1.2 modes are reached 64K at a time through a window at A0000h that
+only the BIOS can move (4F05h).  A native program can reach neither
+the window nor the BIOS, so those cards were 16 colors.
+  WHAT IS NEW: DOS\VBANK.INC, and 21h/F1h AL=1Fh function 7, VBF_PUT.
+  - VBF_SET of a VBE mode WITHOUT VBM_LFB (it was ERR_BADDATA) sets
+the mode as the BIOS has it.  EAX = 0, no selector: SEL_VBE is empty.
+ECX = the bytes of one screen, EDX = bytes per scan line.
+  - VBF_PUT: ESI -> ECX runs (VBR_AT, VBR_BYTES, VBR_FROM; at most
+VBK_MAXRUNS, 64).  The kernel copies each run from the program's
+memory to where it belongs in video memory and moves the window as
+it goes - one 4F05h for each 64K the runs span when they come top to
+bottom, not one for each line.  The list is copied into the kernel
+and every run checked (inside the slot, inside one screen) before
+any is drawn.
+  - Where the window is, is not remembered between calls: text
+written to the screen or a DOS program run in between may have moved
+it.  The first run of every call moves it.
+  - VBF_MODE writes VMI_KERNEL (the block's last dword, the kernel's
+own): VMK_BANKED for a mode VBF_SET will set this way - packed or
+direct, 8 bits or more, a window that can be written at A000h to
+B000h, one screen inside video memory - and VMK_CHIP for a mode
+whose frame buffer is step 1's.  Nothing is added to a mode below
+100h that a BIOS lists: INT 10h AH=00h sets those.
+  - The window is the first of the BIOS's two that can be written
+(vch_window, which VCHIP.INC's proof now uses too), moved a
+window-full at a time.  vbn_one became vch_setwin for both files.
+  - A child's exit, a fault and a DOS program put such a mode back as
+they do any other (vbe_apply -> vap_bank).
+  THE PROGRAMS.  CMD\LIB\D32VID: sys_video_put, and sys_video_add /
+sys_video_send, which gather a picture's changed runs into a list
+(VIDLIST) - a run of the picture's own bytes waits for the list to
+fill, a run made in a scratch line goes at once.
+  - DGFX.C (PMWRITE, MPLAY, CERULEAN): DB_WIN8 and DB_WINHI.  For each
+size a frame buffer is chosen before the window and the window
+before the planes; every depth DGFX draws (8, 15, 16, 24, 32) goes
+through the window as it goes through a frame buffer.  The tag's WIN
+setting (CEWIN=1, PWWIN, MPWIN) leaves the frame buffers out, for
+testing on a card that has them.
+  - GFX.C (DOSSHELL's 256-color screens; SCANDISK and DEFRAG link it
+and use only the planes): gfx_probe_vbe takes a 640x480 mode the
+window reaches when none has a frame buffer.
+  REVIEW (defect > effect > fix), all fixed before delivery:
+  - VBF_PUT read the program's list twice, once to check and once to
+draw > a list changed between the two (nothing can today; threads
+are planned) would be drawn unchecked > the list is copied into the
+kernel (vbk_list) and read from there.
+  - vbe_apply turns the chip's switch off before asking the BIOS, and
+a refused mode left it off (step 1's) > on a Cirrus or an S3 the mode
+still on the screen stopped showing what was written > a refusal that
+left the mode puts the switch back (vbe_relit).
+  - A mode with no lines or no pitch failed with whatever was in AX
+(older than step 1) > a wrong error number > ERR_VBEFAIL.
+  - VBF_MODE flagged a BIOS-listed mode below 100h as the kernel's
+(frame buffer or window) > VBETEST /L promised what VBF_SET refuses
+> nothing is added below 100h.
+  - Names: T13_MANY and a label t13_many, VT_BSIZE and vt_bsize are
+one name to wasm > the build failed > renamed.
+  - No memory is allocated by any of it: the lists are in the kernel's
+data, in DGFX's one table block and in GFX.C's static data.
+  VBETEST: checks 13 and 14.  13 sets 640x480x8 without VBM_LFB, draws
+three runs in one call (the first bytes, 32 across the first 64K, the
+last 64 of the screen), one of 8K across the second 64K and one call
+of 64 runs, then - when the mode has a frame buffer too - sets it
+again with VBM_LFB and VBM_KEEP and compares every run through
+SEL_VBE.  14: refused with a frame buffer mode on the screen
+(ERR_VBEFAIL), a run past the screen, an end that wraps, 65 runs
+(ERR_BADDATA), bytes and a list outside the slot (ERR_ACCESS); no
+runs is no error; a child's mode 13h, and VBF_PUT draws again after
+it; VBF_RESTORE.  Check 7 no longer expects a VBE mode without
+VBM_LFB to be refused.  /L says "through the BIOS's window" for such
+a mode.
+  TESTED, 86Box, hidden and with nothing typed (rig\cards.ps1,
+isa86.ps1, prog.ps1 in C:\Temp\pmk\vlfb):
+  - All 14 checks, drawn through the window and read back through
+the frame buffer: TGUI9660, GD5436, GD5480, Trio64, ViRGE/DX, Voodoo
+3.  Drawn with no frame buffer to read back, the rest passed: Mach64
+GX, ET4000/W32p, and on the 486 ISA board GD5434 ISA, S3 86C801,
+Trident 8900D.
+  - CERULEAN with CEWIN=1 against without, same card: the screen shot
+is the same file byte for byte at 8 bits (TGUI9660, GD5436), 16 and
+32 (TGUI9660), 15 and 24 (GD5436).
+  - ISA cards, 256 colors where it was 16: CERULEAN 800x600 on the
+GD5434 ISA, 86C801 and 8900D; PMWRITE /G:800 on the GD5434 ISA;
+MPLAY /G:1024 on the 86C801; DOSSHELL /G:M1 /256 on all three.
+CERULEAN on the Mach64 GX: 640x480 in 256 colors (its BIOS lists no
+800x600 at 8 bits).
+  - Unchanged paths: DOSSHELL /G:M1 and /G:M1 /256, SCANDISK C: /G,
+DEFRAG C: /G on the TGUI9660.
+  - The mirror built DOSSHELL, SCANDISK, DEFRAG, PMWRITE, MPLAY and
+CERULEAN byte for byte as BIN had them before the change, and the
+Setup media as the tree had them (but the CD's date).
+  - RUNTESTS -All (rtpar): VBETEST moved on the seven main rows (the
+two new checks; DOSBox-X's S3 passes them), RMTEST by the free space
+and CACHETST's "a write is owed" on six rows (the disk's layout, as
+in step 1).  The recording has the 04:34 TCPIP.SYS, WGET.EXE,
+CACERT.BND and HELP.HLP in it, which the tree's baselines did not
+yet.  Baselines re-recorded by a full -Update run (20 files), and a
+second run matched: 139 on each main row, 3 on the display rows.
+NLSTESTS: nine rows ok.
+  NOT TESTED: any real card.  On real ISA hardware every window move
+is a BIOS call in real mode, so a full-screen redraw costs a dozen of
+them; scrolling a page will be slower than on a frame buffer.
+  STILL 16 COLORS: a BIOS with no VBE at all (step 3: the pre-VESA
+chips).  HELP's "needs VBE 2.0" lines and DOSSHELL's /256 usage line
+("Needs VBE 2.0.") are unchanged: Charlie's words.
+  DELIVERED: DOS\VBANK.INC (new; git add -N), DOS\VBE.INC, VCHIP.INC,
+DOSMAIN.ASM, RING3.INC, INC\PMDOS.INC, TOOLS\VBETEST.ASM, and in
+CMD\LIB d32vid.c, d32vid.h, dgfx.c, gfx.c, gfx.h, disp.h, dispint.h;
+BIN: PMDOS.SYS 230,936 -> 231,758, TESTS\VBETEST.EXE 6,653 -> 8,223,
+DOSSHELL.EXE 108,075 -> 108,443, SCANDISK.EXE 89,581 -> 89,861,
+DEFRAG.EXE 71,905 -> 72,185, PMWRITE.EXE 608,859 -> 609,363, MPLAY.EXE
+261,811 -> 262,231, CERULEAN.EXE 297,373 -> 297,753; IMAGES\SETUP: the
+three disks, SETUPUSB.IMG, PMDOSCD.ISO, MKIMG.CMD, SETUP.INF and those
+programs in STAGE\ and CD\ (28 files; still three disks, with
+UNDELETE.386 and RTL8139.SYS now on disk 2, PING on disk 1 and NE2000
+on disk 3); HD16.IMG and HD32.IMG in the tree and the VM, the eight
+files patched in place (the VM's old ones kept as
+.bak-20270102-0517); BASELINE (20 files).  Copies of the two patched
+HD16s passed all 14 VBETEST checks from C:\TESTS; copies of the two
+HD32s booted to C:\>.  Not committed.
+
+
+256 COLORS ON A CARD WHOSE BIOS HAS NO VBE AT ALL: THE MAKERS' OWN
+MODES, FOUND BY NAME AND PROVED (2027-01-02)
+
+The third of the three steps Charlie said to go ahead with (the first
+two are "256 COLORS ON A PCI CARD WHOSE BIOS IS VBE 1.2" and "...THE
+KERNEL COPIES THROUGH THE BIOS'S WINDOW" above).  The Super VGA cards
+of 1988 to 1991 have 256-color modes above 13h under numbers of
+their maker's own (INT 10h AH=00h sets them) and a register of their
+own that says which 64K of video memory is at A0000h.  4F00h fails
+there, so every native program was 16 colors.
+  WHAT IS NEW: DOS\VTABLE.INC.  Nothing changed in any program: to a
+program such a card is a VBE 1.2 card with banked modes, which step 2
+taught them all to draw in.
+  - vbe_ctl, when 4F00h fails, asks vtb_find once a boot whose card
+it is: the maker's name in the first kilobyte of the ROM at C0000h
+("Tseng", "TRIDENT", "PARADISE", "OAK ", ATI's "761295520").  No
+port is touched before the name is known.  Two families are then
+asked more: Tseng's registers tell the ET4000 from the ET3000 (the
+key at 3BFh and 3D8h, CRTC 33h's low half written and read back,
+CRTC 37h bits 0-1 not 0), and ATI's ROM says its port (only 01CEh
+is taken) and its chip (only the 28800, '3' and up at C000:0043).
+  - THE MODES ARE PROVED before a program hears of them, when the
+card is found - the first VBE call of a boot, whichever it is
+(vtb_prove, vtb_try).  Each is set with bit 7, which keeps video
+memory.  The BIOS must say it took the mode (its mode byte), that it
+is as wide as the table says (its columns) and within a character
+of as high (its rows times its character height).  Then a different
+mark is written at the start of every 64K the screen spans, through
+the chip's bank register, and read back from each - a register that
+does nothing fails, and so does memory that wraps.  Then the BIOS is
+asked for the pixel at each of those places (INT 10h AH=0Dh) and
+must give that mark: a byte is a pixel, a line is as long as the
+table says, the kernel's banks are the BIOS's.  What the marks stood
+on is put back, last mark first; the screen is put back with what
+was on it (step 1's vch_keepscr and vch_backscr).  Only modes that
+passed are listed, described or set.  A card with none left has no
+VBE, as before.
+  - vbe_ctl then answers with a 4F00h block of the kernel's own
+(vtb_ctl): VBE 1.2, the modes under VESA's numbers for their sizes
+(100h 640x400, 101h 640x480, 103h 800x600, 105h 1024x768), an OEM
+string that names the chip and says "PM-DOS mode table", memory 0
+for not known.  VBF_INFO's EDX is 0: the BIOS gave no version.
+vbe_minfo answers with vtb_minfo's block: packed, 8 bits, one 64K
+window at A0000h, a line as long as the screen is wide.
+  - VBF_SET without VBM_LFB (vap_bank) sets such a mode by the BIOS's
+own number (vtb_set) and VBF_PUT's window is moved by the chip's
+register (vbk_move -> vtb_bank), not by 4F05h - so there is no trip
+to real mode in VBF_PUT on these cards.  The bank is put back to 0
+after every VBF_PUT (vtb_rest).  VBF_BIOS 03h answers with the mode
+VBF_SET set; 06h to 08h are refused.  VBF_PALETTE already fell back
+to the DAC's ports.
+  - THE TABLE (VESA's number = the BIOS's), every row measured:
+      Tseng ET4000      100h=2Fh 101h=2Eh 103h=30h 105h=38h   port 3CDh
+      Trident 8900      100h=5Ch 101h=5Dh 103h=5Eh            seq 0Eh
+      Paradise PVGA1A   100h=5Eh 101h=5Fh                     GC 09h
+      Oak OTI-067/077   101h=53h 103h=54h 105h=59h            3DEh/11h
+      ATI 28800         100h=61h 101h=62h                     1CEh/B2h
+The Paradise BIOS reads no pixels in those modes (AH=0Dh gives
+nothing of what was written), so there the third part of the proof
+is the Graphics Controller's own bit that a byte is a pixel.
+  - WHERE THE NUMBERS CAME FROM: TOOLS\MODESCAN.ASM, new, built into
+BIN\TESTS\MODESCAN.COM.  A real-mode program: it sets every mode
+from 13h to 7Fh and writes what each is into MODESCAN.TXT (columns,
+rows, character height, three VGA registers, two pixels written and
+read back through the BIOS, the first two bytes at A000:0).  It was
+run on each card's own BIOS in 86Box.  Nothing was copied from
+anybody's table.  Run on a card that is not above, its file says
+what that card's rows would be.  Not one of RUNTESTS's, and not on
+the hard disk images.
+  - ALSO FIXED, step 2's: vbk_fits held a mode against video memory
+of 0.  VBE 1.0 had no memory field, and there are VBE 1.2 BIOSes
+that leave it 0: the WD90C11 (VBE 1.0), the Realtek RTG3105 (1.2)
+and RTG3106 (1.0) were offered no windowed mode at all.  0 is now
+"not told" and nothing is held against the mode.
+  REVIEW (defect > effect > fix), all fixed before delivery:
+  - The first build proved the modes at the first VBF_MODE, so
+VBF_INFO listed the whole family first > on an Oak OTI-067 with
+512K it listed 1024x768, which VBF_MODE then refused; on a card
+with none (OTI-037C) the first VBF_INFO said VBE 1.2 and the second
+said no VBE > proved when the card is found, so VBF_INFO never
+lists a mode that did not pass.
+  - The ET3000's ROM says "Tseng" too > it was taken for an ET4000,
+and in 86Box the ET3000 BIOS hangs in a mode set the proof asked
+for (MODESCAN hangs there the same way, with no kernel code in it)
+> vtp_tseng, before any mode is set.
+  - The ATI 18800 passed the proof, and CERULEAN's picture on it was
+scrambled > a box drawn there with the BIOS's own write-pixel call
+and nothing else (MODEDRAW, a scratch program) comes out scrambled
+too, in 61h and 62h, so on this emulator nothing can be seen to be
+right on that chip > only the 28800 is taken, where the same box
+and CERULEAN are right.  On a real 18800 this may well work; it is
+left out because it could not be shown.
+  - The marks were taken off in the order they went on > when two
+banks are the same memory (the failure looked for) the later one
+had kept the earlier one's mark as "what was there", and put back
+last the mark would have stayed in video memory - the text screen's
+> taken off in the opposite order.
+  - A proof sets modes, and a mode set is a code page font owed
+(dl_cpowed) > VBF_INFO, VBF_BIOS and VBF_CHIP had no reason to pay
+one before > all three call dl_cppay after vbe_ctl, as VBF_MODE
+does.  VBF_CHIP's "sets no mode" is no longer true of the first
+VBE call of a boot on such a card, and says so.
+  - vch_ready (step 1) would have tried its own proof with 4F02h on
+a block the kernel made > a wasted mode set on a PCI card with no
+VBE > refused there when vtb_chip is set.
+  - Nothing counted a family's modes against vtb_state's four bytes >
+a fifth row added later would have written past it > every loop
+over a family's modes stops at VTB_MAXMODES.
+  - Names: VTB_BANK and vtb_bank, and four label prefixes other
+files already had > the build failed > renamed (SYMCASE is clean).
+  - No memory is allocated: the tables and the proof's sixteen saved
+bytes are in the kernel's data.
+  VBETEST is unchanged, and so is every program: on these cards its
+check 1 prints "VBE 1.2, 0K, n modes: <chip> (PM-DOS mode table)",
+and 13 and 14 run as on any banked card.
+  TESTED, 86Box's 486 ISA board, hidden and with nothing typed
+(rig\isacards.ps1, isa86.ps1 in C:\Temp\pmk\vlfb):
+  - VBETEST, all checks passed, the mode drawn through the window
+(Result ..----.-..--..): ET4000AX (4 modes), Trident 8900B (3),
+Paradise PVGA1A (2), Oak OTI-067 (640x480 and 800x600: its BIOS
+refuses 59h and the proof left it out), Oak OTI-077 (3), ATI 28800
+(2).  And the three the memory fix is for: WD90C11, RTG3105, RTG3106.
+  - Left as they were, "This BIOS has no VBE": ET3000AX (and it no
+longer hangs), ATI 18800 in its three BIOSes, Oak OTI-037C (its ROM
+says OAK; every mode failed the proof), Video Seven 1024i, Headland
+HT216-32.
+  - PICTURES: CERULEAN 800x600 in 256 colors on the ET4000, Trident
+8900B and both Oaks, 640x480 on the Paradise and the ATI 28800;
+MPLAY /G:1024 on the ET4000 and the OTI-077 (twelve banks); DOSSHELL
+/G:M1 /256 on the Trident, the Paradise and the ATI 28800.  All as
+they look on a VBE card.
+  - The text screen comes back as it was after the proof: DIR /W,
+then VBETEST /L, on the Trident - the listing, the mode list under
+it, the prompt.
+  - MODESCAN.COM as BUILD.CMD builds it: the ET4000's file again,
+same lines, and its closing message.
+  - Cards with a VBE BIOS, unchanged: all 14 checks on TGUI9660,
+GD5436, GD5480, Trio64, ViRGE/DX, Voodoo 3; the windowed result on
+Mach64 GX, ET4000/W32p and on the ISA board GD5428, GD5434, S3
+86C801, Trident 8900D and 9000B, WD90C30.
+  - The patched copies of the four hard disk images: both HD16s
+passed all 14 VBETEST checks from C:\TESTS, both HD32s came up to
+C:\>; the FAT16 ones check clean.
+  - RUNTESTS -All (rtpar): RMFIND and RMTEST moved on the seven main
+rows - one more entry in \TESTS and one cluster less free, which is
+MODESCAN.COM.  Nothing else moved.  Baselines re-recorded by a full
+-Update run (14 files), and a second run matched: 139 on each main
+row, 3 on the display rows.  NLSTESTS: nine rows ok.
+  NOT TESTED: any real card.  86Box's BIOS images are real ROMs, but
+its chips are its own account of them: the ATI 18800 above is one
+place where the two disagree, and a real card may be another.  The
+proof is there for that; what it cannot catch is a mode that passes
+it and still shows wrong, which is what the 18800 did on the
+emulator.  Not tried either: a code page font across the proof
+(DISPLAY.SYS loaded; dl_cppay is called, the ISA rig has no
+DISPLAY.SYS in its CONFIG.SYS), and a monochrome VGA (the ET4000's
+key at 3B8h).
+  FOUND ON THE WAY, not this work's: the Cirrus GD5401 ISA hangs in
+VBETEST /L with the kernel and VBETEST from before step 1 too - its
+BIOS (VBE 1.1) in 86Box; which call, was not looked for.  86Box's
+ET3000AX BIOS hangs in MODESCAN.
+  STILL 16 COLORS: the ET3000, the ATI 18800, Video Seven and
+Headland, Trident's 8800 (its bank is not the 8900's; none was
+there to try), a ROM that does not carry its maker's name, and any
+card of 256K for 640x480.  HELP's "needs VBE 2.0" lines, README.TXT's
+"VBE 2.0 with linear frame buffer" and DOSSHELL's /256 usage line
+("Needs VBE 2.0.") are unchanged: Charlie's words.
+  DELIVERED 01-02: DOS\VTABLE.INC and TOOLS\MODESCAN.ASM (new), six
+sources, BIN\PMDOS.SYS (231,758 -> 232,234), BIN\TESTS\MODESCAN.COM
+(565 bytes), nine Setup files (three disks still), IMAGES\HD16.IMG
+and HD32.IMG and the VM's two patched in place (PMDOS.SYS only),
+fourteen baselines.  Nothing committed.
+
+HELP, README.TXT AND DOSSHELL NO LONGER SAY "VBE 2.0" (2027-01-02)
+  Since the three steps above a Super VGA card shows 256 colors with
+VBE 2.0, with VBE 1.x or with no VBE at all, so the lines that named
+VBE 2.0 were wrong.  Charlie's wording:
+  - DOSSHELL /256 (HELP and the program's /? line): "Needs a Super VGA
+card."
+  - MPLAY (HELP): "The two largest screen sizes need a Super VGA card
+with 1MB of video memory for 1024 x 768 and 2MB for 1280 x 1024."
+His sentence had one figure, "xMB"; the two sizes need different
+ones at a byte a pixel (768K and 1.25M), so both are given.
+  - PMWRITE (HELP): "The two largest screen sizes need a Super VGA
+card.  On plain VGA, 640 x 480 and 800 x 600 are shown in 16 colors."
+  - README.TXT: "256 colors or more on Super VGA cards".
+  Not his, changed to agree: DOSSHELL's own help, the Display subject
+("Listed on a Super VGA card." for the two lines about VBE 2.0 and a
+linear frame buffer), MAIN.C's opening comment, and the DOSSHELL
+paragraph of DISK\AUTOEXEC.TXT.
+  TESTED: HELP.HLP was the parts' output before the change (a scratch
+regeneration compared equal), and differs from it afterwards in those
+three places only.  The mirror rebuilt DOSSHELL.EXE byte for byte
+before the edit.  On a copy of HD16.IMG in 86Box: DOSSHELL /? prints
+the new line, HELP DOSSHELL opens.  The four hard disk copies hold
+the three new files (read back and compared); the FAT16 ones check
+clean.  RUNTESTS was not run: no file changed its cluster count at
+512, 2048 or 4096 bytes, and no baseline names these files' sizes or
+words.
+  DELIVERED 01-02: BIN\DOSSHELL.EXE (108,443 -> 108,375),
+DISK\HELP.HLP (353,951 -> 354,004), seventeen Setup files (three
+disks still; PING, IPCONFIG and RTL8139 each moved one disk),
+IMAGES\HD16.IMG and HD32.IMG and the VM's two patched in place
+(DOSSHELL.EXE, HELP.HLP, README.TXT).  Nothing committed.

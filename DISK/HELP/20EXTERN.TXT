@@ -1045,7 +1045,7 @@ With no switch, the shell starts the way it was last left.
     EGA; the others are 640 by 480 and need a VGA.
 
 /256
-    With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs VBE 2.0.
+    With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs a Super VGA card.
 
 {b}Related Commands{p}
 

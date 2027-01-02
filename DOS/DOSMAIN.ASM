@@ -891,6 +891,12 @@ kbss_stop:
         INCLUDE VBE.INC                 ; and VBE for a native program,
                                         ; which describes SEL_VBE the way
                                         ; RING3.INC describes a slot
+        INCLUDE VCHIP.INC               ; and the video card's own memory
+                                        ; as a frame buffer, for VBE.INC
+        INCLUDE VBANK.INC               ; ...and the BIOS's window, for a
+                                        ; mode with no frame buffer at all
+        INCLUDE VTABLE.INC              ; ...and the makers' own modes,
+                                        ; for a BIOS with no VBE at all
         INCLUDE NDLOAD.INC              ; and DEVICE= for a 32-BIT driver,
                                         ; after DEVLOAD.INC because the two
                                         ; share dl_split and its buffers

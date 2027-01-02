@@ -3,7 +3,9 @@
  * cannot set a video mode or reach video memory.  21h/F1h AL=1Fh does
  * the first (VBF_SET: a BIOS mode, or a VBE one with its linear frame
  * buffer) and answers with a selector for the second, which VID_PUT in
- * the program's DOSINT.ASM writes through.  The planar modes also want
+ * the program's DOSINT.ASM writes through.  A VBE mode with no frame
+ * buffer is set without one and drawn in by the kernel (VBF_PUT), which
+ * reaches it through the BIOS's window.  The planar modes also want
  * the sequencer's map mask, and the ports are reached with plain OUT
  * instructions: they fault at ring 3 and the kernel carries them out.
  * The first megabyte is read with 21h/F1h AL=20h, and a BIOS call that
@@ -94,6 +96,41 @@ int sys_video_set( uint32_t mode, uint32_t *selector, uint32_t *bytes, uint32_t 
     *bytes = regs.ecx;
     *pitch = regs.edx;
     return 0;
+}
+
+/* VBF_PUT: the kernel checks every run before it draws any */
+int sys_video_put( const VIDRUN *runs, int count )
+{
+    REGS regs;
+
+    clear( &regs );
+    regs.ecx = (uint32_t)count;
+    regs.esi = (uint32_t)runs;
+    call21( &regs, F1( 0x1F, 7 ) );
+    return !CF( regs );
+}
+
+/* The kernel refuses a list with a run past the screen and draws none
+   of it.  A caller's runs come from a mode whose size it checked, so
+   there is nothing to do about a refusal but go on. */
+void sys_video_send( VIDLIST *list )
+{
+    if ( list->count ) {
+        sys_video_put( list->runs, list->count );
+        list->count = 0;
+    }
+}
+
+void sys_video_add( VIDLIST *list, uint32_t at, const void *from, uint32_t bytes, int keeps )
+{
+    VIDRUN *run = &list->runs[list->count++];
+
+    run->at = at;
+    run->bytes = bytes;
+    run->from = from;
+    if ( !keeps || list->count == VIDRUN_MAX ) {
+        sys_video_send( list );
+    }
 }
 
 void sys_video_restore( void )

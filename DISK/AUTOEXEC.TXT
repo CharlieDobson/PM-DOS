@@ -149,8 +149,8 @@ DOSSHELL is the shell with lists and menus: what the MS-DOS Shell is
 to MS-DOS.  A tree of the drive's directories beside the files of the
 selected one, a list of programs in groups, and the File, Options,
 View, Tree and Help menus.  It runs as text or in graphics - EGA or
-VGA in 16 colors, and 640x480 in 256 colors where the video BIOS has
-VBE 2.0 - and Options, Display chooses.  It starts the way it was
+VGA in 16 colors, and 640x480 in 256 colors on a Super VGA card -
+and Options, Display chooses.  It starts the way it was
 last left; /T and /G start it in text or in graphics whatever was
 saved.  What it has no use for is the Task Swapper: PM-DOS runs one
 program at a time.  Its settings and its program list are kept in

@@ -26,7 +26,7 @@ typedef uint32_t CELL;          /* character 0-7, attribute 8-15, CELLF_* above 
 int   sys_mouse_wheel( void );
 
 /* a test setting from the environment: the application's tag
-   (disp_init) and "what" - "TEST", "HOLD", "VIDEO" or "CUT" - make its
+   (disp_init) and "what" - "TEST", "HOLD", "VIDEO", "WIN" or "CUT" - make its
    name, PWTEST and the rest in PMWRITE.  NULL when it is not set. */
 const char *disp_getenv( const char *what );
 

@@ -36,8 +36,9 @@ extern uint8_t        gfx_dac[256][4];
    gfx_snapshot are in SCR.H */
 
 int   gfx_probe( void );                /* GA_NONE, GA_EGA or GA_VGA; asked once */
-int   gfx_probe_vbe( void );            /* a VGA's 640x480 VBE mode in 256 colors
-                                           with a linear frame buffer: gfx_vbe */
+int   gfx_probe_vbe( void );            /* a VGA's 640x480 VBE mode in 256 colors,
+                                           with a linear frame buffer or drawn
+                                           through the BIOS's window: gfx_vbe */
 /* GA_EGA, GA_VGA or GA_VBE, "font_h" lines a character (8, 14 or 16),
    "rows" lines of text: 1 = the mode is on, the picture black; 0 for
    rows that do not fit the mode, and for VBE with no gfx_vbe */

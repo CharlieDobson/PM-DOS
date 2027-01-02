@@ -19,9 +19,10 @@
  *
  *   VBE 640x480, 256 colors (mode 101h, or whichever the BIOS lists
  *   for that): a linear frame buffer, a byte a pixel as the picture
- *   is, copied a line at a time.  It needs VBE 2.0, because a banked
- *   mode would want a trip to the BIOS for every 64K drawn - the
- *   kernel will not set one.  The first sixteen colors are the VGA's;
+ *   is, copied a line at a time.  A mode that has none - a VBE 1.2
+ *   BIOS's, on a card the kernel found no memory of - is drawn in by
+ *   the kernel through the BIOS's window, many lines' changed runs to
+ *   a call (sys_video_add).  The first sixteen colors are the VGA's;
  *   the rest are the program's (gfx_dac).
  *
  * THE KERNEL SETS THE MODE (21h/F1h AL=1Fh) and answers with a
@@ -98,6 +99,8 @@ static int      adapter = -1;       /* GA_*, once asked */
 static uint32_t vid_sel, vid_bytes, vid_pitch;
 static uint32_t mode_now = 0xFFFF;  /* the mode sys_video_set last set */
 static int      planar = 1;
+static int      windowed;           /* gfx_vbe is drawn through the BIOS's window */
+static VIDLIST  runs;               /* ...and its runs, waiting to go */
 
 static uint8_t *planes;             /* up to BAND_LINES changed lines as four planes */
 static uint8_t  font8[8 * 256], font14[14 * 256], font16[16 * 256];
@@ -181,42 +184,61 @@ int gfx_probe( void )
     return adapter;
 }
 
-/* 640x480, a byte a pixel, through a linear frame buffer */
-static int vbe_mode_fits( int mode )
+/* 640x480, a byte a pixel: 2 through a linear frame buffer ("lfb_ok":
+   the BIOS, or the kernel for it, is VBE 2.0), 1 through the BIOS's
+   window with the kernel copying, 0 for a mode that is neither */
+static int vbe_mode_fits( int mode, int lfb_ok )
 {
     static uint8_t info[256];
 
     if ( !sys_vbe_mode( mode, info ) ) {
         return 0;
     }
-    return (*(uint16_t *)info & 0x91) == 0x91   /* there, graphics, linear */
-           && *(uint16_t *)(info + 0x12) == 640 && *(uint16_t *)(info + 0x14) == 480
-           && info[0x19] == 8 && info[0x1B] == 4 && *(uint32_t *)(info + 0x28) != 0;
+    if ( (*(uint16_t *)info & 0x11) != 0x11     /* there, graphics */
+         || *(uint16_t *)(info + 0x12) != 640 || *(uint16_t *)(info + 0x14) != 480
+         || info[0x19] != 8 || info[0x1B] != 4 ) {
+        return 0;
+    }
+    if ( lfb_ok && (*(uint16_t *)info & 0x80) && *(uint32_t *)(info + 0x28) != 0 ) {
+        return 2;
+    }
+    return (*(uint32_t *)(info + VMODE_KERNEL) & VMODE_WINDOWED) ? 1 : 0;
 }
 
 int gfx_probe_vbe( void )
 {
     static uint16_t modes[112];
-    int count, index;
+    int count, index, version, lfb_ok, kind, best;
 
     gfx_vbe = 0;
+    windowed = 0;
     if ( gfx_probe() != GA_VGA ) {
         return 0;
     }
-    if ( sys_vbe_version( modes, 112, &count ) < 0x0200 ) {
+    version = sys_vbe_version( modes, 112, &count );
+    if ( version == 0 ) {
         return 0;
     }
-    if ( vbe_mode_fits( 0x101 ) ) {
+    /* mode 101h first, and it is the one when it has a frame buffer;
+       without one, the first on the list that has - and failing that,
+       the first the window reaches */
+    lfb_ok = version >= 0x0200;
+    best = vbe_mode_fits( 0x101, lfb_ok );
+    if ( best ) {
         gfx_vbe = 0x101;
-        return gfx_vbe;
     }
-    for ( index = 0; index < count; index++ ) {
-        if ( modes[index] >= 0x100 && vbe_mode_fits( modes[index] ) ) {
+    for ( index = 0; index < count && best < 2; index++ ) {
+        if ( modes[index] < 0x100 || modes[index] == 0x101 ) {
+            continue;
+        }
+        kind = vbe_mode_fits( modes[index], lfb_ok );
+        if ( kind > best ) {
+            best = kind;
             gfx_vbe = modes[index];
-            return gfx_vbe;
         }
     }
-    return 0;
+    windowed = best == 1;
+    return gfx_vbe;
 }
 
 /* ------------------------------------------------------------------ */
@@ -489,7 +511,9 @@ int gfx_open( int kind, int font_h, int rows )
             }
         }
     }
-    vmode = kind == GA_EGA ? 0x10 : kind == GA_VGA ? 0x12 : ((uint32_t)gfx_vbe | VMODE_LFB);
+    vmode = kind == GA_EGA ? 0x10 : kind == GA_VGA ? 0x12
+            : windowed ? (uint32_t)gfx_vbe : ((uint32_t)gfx_vbe | VMODE_LFB);
+    runs.count = 0;
     font_fresh();
     /* the font first: finding one may set a mode of its own */
     if ( !font_load( font_h ) || !set_mode( vmode ) ) {
@@ -502,7 +526,7 @@ int gfx_open( int kind, int font_h, int rows )
     planar = kind != GA_VBE;
     gfx_height = kind == GA_EGA ? 350 : 480;
     gfx_colors = planar ? 16 : 256;
-    if ( !planar && vid_pitch < GFX_W ) {
+    if ( !planar && (vid_pitch < GFX_W || vid_bytes < vid_pitch * (uint32_t)(gfx_height - 1) + GFX_W) ) {
         gfx_leave();
         return 0;
     }
@@ -777,6 +801,7 @@ static void flush_band( int first, int last, int blo, int bhi )
 void gfx_flush( void )
 {
     static uint8_t buf[GFX_W];
+    const uint8_t *src;
     int line, first, lo, hi;
 
     if ( gfx_pic == NULL || mode_now == 0xFFFF ) {
@@ -789,10 +814,18 @@ void gfx_flush( void )
             if ( lo > hi ) {
                 continue;
             }
-            vid_put( vid_sel, (uint32_t)line * vid_pitch + lo, compose( line, lo, hi, buf ) + lo,
-                     (uint32_t)(hi - lo + 1) );
+            src = compose( line, lo, hi, buf );
+            if ( windowed ) {
+                /* a line made in "buf" goes before "buf" is used again */
+                sys_video_add( &runs, (uint32_t)line * vid_pitch + lo, src + lo, (uint32_t)(hi - lo + 1), src != buf );
+            } else {
+                vid_put( vid_sel, (uint32_t)line * vid_pitch + lo, src + lo, (uint32_t)(hi - lo + 1) );
+            }
             dirty_lo[line] = 1;
             dirty_hi[line] = 0;
+        }
+        if ( windowed ) {
+            sys_video_send( &runs );
         }
         return;
     }

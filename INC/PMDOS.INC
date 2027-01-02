@@ -3950,6 +3950,8 @@ BDA_LPTTIME     EQU     BDA_BASE + 78h          ; 3 db - LPT1-3's time-outs, in
                                                 ; the BIOS's own loop counts
 BDA_VROWS       EQU     BDA_BASE + 84h          ; db - rows on screen, LESS ONE
 BDA_POINTS      EQU     BDA_BASE + 85h          ; dw - scan lines per character
+BDA_VINFO       EQU     BDA_BASE + 87h          ; db - bit 7: the last mode set
+                                                ; kept video memory
 
 ; THE KEYBOARD BUFFER, and it belongs to the machine for the same
 ; reason the tick count does.  Owning IRQ 1 means the BIOS's own
@@ -5026,8 +5028,25 @@ AUTOC_ON        EQU     2
 ;                pointers into this same buffer: the mode list copied
 ;                to VBI_RESERVED (at most VBE_MAXMODES), the four
 ;                strings to VBI_OEMDATA (VBE_STRLEN each).  -> EAX =
-;                the VBE version, ECX = the modes in the list
-;   VBF_MODE     CX = a mode, EDI -> 256 bytes: 4F01h's block for it
+;                the VBE version, ECX = the modes in the list, EDX =
+;                the version the BIOS itself gave.  The two differ on
+;                a card whose BIOS is older than 2.0 and whose memory
+;                the kernel found on the PCI bus (DOS\VCHIP.INC): the
+;                block says 2.0 then, because linear modes can be had.
+;                A BIOS with no VBE at all, on a card whose maker's own
+;                256-color modes the kernel knows (DOS\VTABLE.INC), is
+;                answered for as VBE 1.2, with those modes under
+;                VESA's numbers, and EDX = 0.  The first VBE call of a
+;                boot proves them there, which sets each and puts the
+;                screen back as it was
+;   VBF_MODE     CX = a mode, EDI -> 256 bytes: 4F01h's block for it.
+;                A mode the BIOS has only banked says VMA_LFB, and
+;                VMI_PHYS where, when the kernel can give it the
+;                card's own memory as its frame buffer.  The first
+;                such question of a boot proves that memory, which
+;                sets the mode and puts the screen back as it was.
+;                VMI_KERNEL is the kernel's own account of the mode,
+;                the VMK_* bits, whatever the BIOS left there
 ;   VBF_SET      EBX = a mode as 4F02h takes it: VBM_LFB for the linear
 ;                frame buffer, which every VBE mode (100h and up) must
 ;                ask for here, and VBM_KEEP not to clear the screen.  A
@@ -5039,6 +5058,11 @@ AUTOC_ON        EQU     2
 ;                and 32K for the CGA modes) and EDX = 0; a text mode
 ;                gets EAX = ECX = EDX = 0.  Load the selector after
 ;                every VBF_SET: a segment register keeps the old one.
+;                A VBE mode set WITHOUT VBM_LFB is set as the BIOS has
+;                it, with its window (DOS\VBANK.INC; VMK_BANKED says a
+;                mode can be): -> EAX = 0, ECX = the bytes of one
+;                screen, EDX = bytes per scan line, SEL_VBE is empty
+;                and VBF_PUT is how the mode is drawn in
 ;   VBF_RESTORE  the screen back as it was before this program's first
 ;                VBF_SET, and SEL_VBE with it.  4Ch does the same for a
 ;                program that did not
@@ -5050,6 +5074,16 @@ AUTOC_ON        EQU     2
 ;                function, which takes and gives back numbers only, with
 ;                EBX, ECX and EDX as it has them and as it leaves them.
 ;                07h is the one that flips pages
+;   VBF_CHIP     EDI -> VCI_LEN bytes: the card the kernel found on the
+;                PCI bus, its memory, and what the proof of it said
+;                (the VCI_* block below).  It sets no mode
+;   VBF_PUT      ESI -> ECX runs (VBK_MAXRUNS at most) of VBR_LEN bytes
+;                each: where in video memory, how many bytes, and where
+;                they are in the program's memory.  Copied into the
+;                mode VBF_SET set without VBM_LFB, through the BIOS's
+;                window; every run is checked before any is drawn, and
+;                must lie in one screen of the mode.  Many runs to a
+;                call, because the window is moved by the BIOS
 ;
 ; CF and AX = ERR_NOVBE, ERR_VBEFAIL (the BIOS said no), ERR_BADDATA
 ; (a mode or a palette range that cannot be asked for), ERR_NOMEM (the
@@ -5062,6 +5096,8 @@ VBF_SET         EQU     2
 VBF_RESTORE     EQU     3
 VBF_PALETTE     EQU     4
 VBF_BIOS        EQU     5
+VBF_CHIP        EQU     6
+VBF_PUT         EQU     7
 
 VBM_MODE        EQU     07FFh                   ; the mode number in a 4F02h BX.
                                                 ; VBE gives it nine bits and
@@ -5092,19 +5128,103 @@ VBE_STRLEN      EQU     (VBI_LEN - VBI_OEMDATA) / 4
 
 ; 4F01h's block
 VMI_ATTR        EQU     00h                     ; dw - VMA_* bits
+VMI_WINA        EQU     02h                     ; db - window A: bit 0 there,
+                                                ; 1 readable, 2 writable
+VMI_GRAN        EQU     04h                     ; dw - a window's steps, in K
+VMI_WINSIZE     EQU     06h                     ; dw - a window's size, in K
+VMI_WINASEG     EQU     08h                     ; dw - window A's segment
 VMI_PITCH       EQU     10h                     ; dw - bytes per scan line
 VMI_XRES        EQU     12h                     ; dw
 VMI_YRES        EQU     14h                     ; dw
+VMI_CELLW       EQU     16h                     ; db - a character's width
+VMI_CELLH       EQU     17h                     ; db - ...and height
+VMI_PLANES      EQU     18h                     ; db
 VMI_BPP         EQU     19h                     ; db - bits per pixel
+VMI_BANKS       EQU     1Ah                     ; db
 VMI_MODEL       EQU     1Bh                     ; db - 4 packed, 6 direct
+VMI_ONE         EQU     1Eh                     ; db - reserved: 1
 VMI_PAGES       EQU     1Dh                     ; db - image pages, less one
 VMI_PHYS        EQU     28h                     ; dd - the linear frame buffer
 VMI_LINPITCH    EQU     32h                     ; dw - VBE 3.0: its scan line
+VMI_KERNEL      EQU     0FCh                    ; dd - VMK_* bits: the kernel's,
+                                                ; in the last of what the BIOS
+                                                ; has reserved
 VMI_LEN         EQU     100h
 
 VMA_HW          EQU     0001h                   ; the hardware can show it
+VMA_INFO        EQU     0002h                   ; the block says its size
+VMA_COLOR       EQU     0008h
 VMA_GRAPHICS    EQU     0010h
+VMA_NOWIN       EQU     0040h                   ; VBE 2.0: it has no window
 VMA_LFB         EQU     0080h                   ; ...through a linear buffer
+
+VMK_BANKED      EQU     0001h                   ; VBF_SET sets it without
+                                                ; VBM_LFB, and VBF_PUT draws
+VMK_CHIP        EQU     0002h                   ; its linear frame buffer is
+                                                ; the card's own memory
+                                                ; (DOS\VCHIP.INC)
+
+; One of VBF_PUT's runs
+VBR_AT          EQU     00h                     ; dd - where in video memory
+VBR_BYTES       EQU     04h                     ; dd - how many bytes
+VBR_FROM        EQU     08h                     ; dd - the program's pointer
+VBR_LEN         EQU     0Ch
+VBK_MAXRUNS     EQU     64                      ; the runs in one call
+
+; VBF_CHIP's block (DOS\VCHIP.INC)
+VCI_STATE       EQU     00h                     ; dd - VCS_*
+VCI_KIND        EQU     04h                     ; dd - VCK_*
+VCI_PCI         EQU     08h                     ; dd - the card's PCI address
+VCI_ID          EQU     0Ch                     ; dd - device:vendor
+VCI_BASE        EQU     10h                     ; dd - its memory, and
+VCI_SIZE        EQU     14h                     ; dd - how much is decoded
+VCI_HOW         EQU     18h                     ; dd - VCA_*
+VCI_WHY         EQU     1Ch                     ; dd - VCW_*
+VCI_SEEN        EQU     20h                     ; 9 dd - what the proof read
+                                                ; at its three places (the
+                                                ; start of video memory, 64K
+                                                ; in, the last four bytes):
+                                                ; the memory as the BIOS left
+                                                ; the chip, the same with its
+                                                ; switch on, the window
+                                                ; afterwards.  When VCI_WHY
+                                                ; is VCW_NOWIN the first two
+                                                ; are the mode's block at
+                                                ; VMI_WINA and at VMI_WINASEG
+                                                ; instead
+VCI_SEENS       EQU     9
+VCI_REG         EQU     44h                     ; db - the switch's register
+                                                ; as found; +1 with it on
+VCI_MODE        EQU     48h                     ; dd - the proof's mode
+VCI_LEN         EQU     4Ch
+
+VCS_UNKNOWN     EQU     0                       ; not looked for yet
+VCS_NONE        EQU     1                       ; no PCI display card with
+                                                ; memory that could be it
+VCS_MAYBE       EQU     2                       ; found, not yet proved
+VCS_GOOD        EQU     3                       ; proved: modes are offered
+VCS_BAD         EQU     4                       ; failed: none are
+
+VCK_PLAIN       EQU     0                       ; no switch known
+VCK_TRIDENT     EQU     1                       ; CRTC 21h bit 5
+VCK_CIRRUS      EQU     2                       ; sequencer 07h bits 4-7
+VCK_S3          EQU     3                       ; CRTC 58h bit 4
+
+VCA_ASIS        EQU     0                       ; reached as the BIOS left it
+VCA_SWITCH      EQU     1                       ; ...with the chip's switch on
+
+VCW_NONE        EQU     0
+VCW_NOWIN       EQU     1                       ; the mode's window cannot be
+                                                ; read and written, or 64K is
+                                                ; no whole number of its steps
+VCW_NOSET       EQU     2                       ; the BIOS refused the mode
+VCW_NOBANK      EQU     3                       ; the window would not move,
+                                                ; or kept nothing
+VCW_NOMAP       EQU     4                       ; the memory cannot be mapped
+VCW_DEAF        EQU     5                       ; it did not show what the
+                                                ; window wrote
+VCW_MUTE        EQU     6                       ; the window did not show
+                                                ; what was written to it
 
 ;---------------------------------------------------------------------
 ; THE FIRST MEGABYTE FOR A NATIVE PROGRAM - 21h/F1h AL=20h, the

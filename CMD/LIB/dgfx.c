@@ -4,7 +4,7 @@
  * made to fit any of four sizes and given a way to draw in pixels.
  * PMWRITE's and MPLAY's, with DSCR.C (GFX.C here is the older layer's).
  *
- * ONE PICTURE, THREE KINDS OF HARDWARE.  Everything is drawn into
+ * ONE PICTURE, FOUR KINDS OF HARDWARE.  Everything is drawn into
  * "pic", a byte a pixel and as large as the screen, and gfx_flush()
  * copies the scan lines that changed to the screen in the form the mode
  * wants:
@@ -19,6 +19,17 @@
  *   it is copied.  A card that lists 1024x768 in high color only is
  *   served this way, and the rest of the program never knows.
  *
+ *   A VBE MODE WITH NO FRAME BUFFER, of either of those forms: what a
+ *   VBE 1.2 BIOS has on a card whose memory the kernel has not found
+ *   on the PCI bus - an ISA or VESA local bus card.  Video memory is
+ *   behind a 64K window that only the BIOS can move, so the kernel
+ *   does the copying (sys_video_put): it is handed the changed runs of
+ *   many lines at once, top to bottom, and moves the window once for
+ *   each 64K they span.  A run that is the picture's own bytes waits
+ *   for the list to fill; one that was made in a scratch line (the
+ *   pointer over it, or high color) goes at once, before the scratch
+ *   line is used again.
+ *
  *   THE VGA'S PLANES, 16 COLORS (BIOS mode 12h, 640x480, and 6Ah,
  *   800x600, on the cards that have it): four bit planes behind one
  *   64K window.  The changed lines are turned into planes in memory
@@ -28,16 +39,18 @@
  *   from ring 3 is a fault the kernel has to answer.  The DAC is left
  *   as the BIOS set it.
  *
- * A VBE mode needs VBE 2.0, because a banked mode would want a trip to
- * the BIOS for every 64K drawn - the kernel will not set one.  MODES
- * ARE FOUND BY WHAT THEY ARE, never by their numbers: the BIOS's list
- * is read and each mode asked its size, its depth, its memory model
- * and whether it has a frame buffer.  A mode on the list can still
- * refuse to be set, and then gfx_enter says so and DSCR.C sets another.
+ * For each size the best there is is offered: a frame buffer before
+ * the window, the window before the planes.  MODES ARE FOUND BY WHAT
+ * THEY ARE, never by their numbers: the BIOS's list is read and each
+ * mode asked its size, its depth, its memory model, whether it has a
+ * frame buffer and whether the kernel will draw in it through the
+ * window.  A mode on the list can still refuse to be set, and then
+ * gfx_enter says so and DSCR.C sets another.
  *
  * THE KERNEL SETS THE MODE (21h/F1h AL=1Fh) and answers with a
  * selector for the frame buffer, which is all a native program is
  * given of video memory; VID_PUT in DOSINT.ASM writes through it.
+ * A mode drawn through the window has no selector.
  *
  * THE FONT IS THE VIDEO BIOS'S 8x16, read out of the ROM with 21h/F1h
  * AL=20h, since no native program can ask the BIOS where it is.  A
@@ -83,6 +96,7 @@ typedef struct {
     uint8_t  opposite[256];     /* gfx_invert's pairs */
     uint8_t  dac[256][4];       /* blue, green, red, 0: six bits each */
     uint16_t vmodes[112];
+    VIDLIST  runs;              /* a windowed screen's, waiting to go */
     uint8_t  info[256];
     uint8_t  cube_step[256];    /* a part's nearest step of the 6x6x6 cube */
 } TABLES;
@@ -95,6 +109,7 @@ static uint32_t vid_sel, vid_bytes, vid_pitch;
 static uint32_t mode_set = NO_MODE;  /* the mode sys_video_set last set */
 static int      video_touched;       /* a mode was set since the last restore */
 static int      planar;
+static int      windowed;            /* drawn through the BIOS's window */
 static int      px_bytes = 1;        /* bytes a pixel on the screen */
 static int      gw, gh;              /* the picture's size */
 static int      grows, gcols;        /* ...in cells */
@@ -346,6 +361,10 @@ static int env_number( const char *what )
     return ok && val < 0x10000UL ? (int)val : 0;
 }
 
+/* what a frame buffer adds to its depth's rank: more than any depth's
+   own, so that any frame buffer is chosen before any window */
+#define LFB_RANK        8
+
 /* a mode's depth as it is spoken of: 8, 15, 16, 24, 32 - or 4 for the
    planes, 0 for anything this cannot draw in */
 static int depth_of( const uint8_t *info )
@@ -403,7 +422,7 @@ int gfx_probe( DISPMODE *list, int max )
     static const uint16_t sizes[4][2] = { { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 } };
     BREGS regs;
     uint8_t probe;
-    int count = 0, nvbe = 0, version, only, size, index, depth, rank, vga = 0;
+    int count = 0, nvbe = 0, version, only, nolfb, size, index, depth, rank, vga = 0;
     int best_rank[4], best_mode[4], best_depth[4], has_planar[4];
     const uint8_t *info;
 
@@ -423,6 +442,7 @@ int gfx_probe( DISPMODE *list, int max )
         return 0;
     }
     only = env_number( "VIDEO" );
+    nolfb = env_number( "WIN" );
     if ( env_number( "CUT" ) ) {
         gfx_cover_cut( env_number( "CUT" ) );
     }
@@ -454,13 +474,17 @@ int gfx_probe( DISPMODE *list, int max )
             has_planar[size] = 1;
             continue;
         }
-        /* a frame buffer the kernel can hand over: VBE 2.0, the mode
-           saying it has one, and an address for it */
-        if ( version < 0x0200 || !(*(const uint16_t *)info & 0x80) || *(const uint32_t *)(info + 0x28) == 0 ) {
+        if ( depth == 0 || (only && depth != only) ) {
             continue;
         }
+        /* a frame buffer the kernel can hand over: VBE 2.0, the mode
+           saying it has one, and an address for it.  Without one, a
+           mode the kernel will draw in through the BIOS's window. */
         rank = rank_of( depth );
-        if ( only && depth != only ) {
+        if ( !nolfb && version >= 0x0200 && (*(const uint16_t *)info & 0x80)
+             && *(const uint32_t *)(info + 0x28) != 0 ) {
+            rank += LFB_RANK;
+        } else if ( !(*(const uint32_t *)(info + VMODE_KERNEL) & VMODE_WINDOWED) ) {
             continue;
         }
         if ( rank > best_rank[size] ) {
@@ -470,8 +494,11 @@ int gfx_probe( DISPMODE *list, int max )
         }
     }
     for ( size = 0; size < 4 && count < max; size++ ) {
-        if ( best_rank[size] ) {
+        if ( best_rank[size] > LFB_RANK ) {
             add_mode( &list[count++], best_depth[size] == 8 ? DB_LFB8 : DB_LFBHI, best_depth[size],
+                      sizes[size][0], sizes[size][1], best_mode[size] );
+        } else if ( best_rank[size] ) {
+            add_mode( &list[count++], best_depth[size] == 8 ? DB_WIN8 : DB_WINHI, best_depth[size],
                       sizes[size][0], sizes[size][1], best_mode[size] );
         } else if ( only == 0 || only == 4 ) {
             /* the planes.  Mode 12h is every VGA's.  Mode 6Ah is found
@@ -717,6 +744,8 @@ int gfx_enter( const DISPMODE *mode )
         return DSE_NOFONT;
     }
     planar = mode->backend == DB_PLANAR;
+    windowed = mode->backend == DB_WIN8 || mode->backend == DB_WINHI;
+    tab->runs.count = 0;
     px_bytes = mode->bpp <= 8 ? 1 : (mode->bpp + 7) / 8;
     pic = (uint8_t *)try_alloc( size );
     linebuf = (uint8_t *)try_alloc( mode->width );
@@ -732,7 +761,7 @@ int gfx_enter( const DISPMODE *mode )
         free_picture();
         return DSE_NOMEM;
     }
-    if ( !set_mode( planar ? (uint32_t)mode->vmode : ((uint32_t)mode->vmode | VMODE_LFB) ) ) {
+    if ( !set_mode( planar || windowed ? (uint32_t)mode->vmode : ((uint32_t)mode->vmode | VMODE_LFB) ) ) {
         free_picture();
         return DSE_REFUSED;
     }
@@ -1432,6 +1461,18 @@ static void flush_band( int first, int last, int blo, int bhi )
     port_out( SEQ_DATA, 0x0F );
 }
 
+/* "count" bytes to the screen at "offset".  "keeps" says they stay
+   where they are until gfx_flush is done - the picture's own - so a
+   windowed screen's can wait for a call that takes many. */
+static void to_screen( uint32_t offset, const uint8_t *src, uint32_t count, int keeps )
+{
+    if ( windowed ) {
+        sys_video_add( &tab->runs, offset, src, count, keeps );
+    } else {
+        vid_put( vid_sel, offset, src, count );
+    }
+}
+
 /* pixels "lo" to "hi" of a line as the screen's own, two, three or
    four bytes each */
 static void flush_high( int line, int lo, int hi )
@@ -1464,11 +1505,12 @@ static void flush_high( int line, int lo, int hi )
         }
         break;
     }
-    vid_put( vid_sel, (uint32_t)line * vid_pitch + (uint32_t)lo * px_bytes, hibuf, (uint32_t)count * px_bytes );
+    to_screen( (uint32_t)line * vid_pitch + (uint32_t)lo * px_bytes, hibuf, (uint32_t)count * px_bytes, 0 );
 }
 
 void gfx_flush( void )
 {
+    const uint8_t *src;
     int line, first, last, lo, hi;
 
     if ( pic == NULL || mode_set == NO_MODE ) {
@@ -1487,13 +1529,16 @@ void gfx_flush( void )
                 continue;
             }
             if ( px_bytes == 1 ) {
-                vid_put( vid_sel, (uint32_t)line * vid_pitch + lo, compose( line, lo, hi ) + lo,
-                         (uint32_t)(hi - lo + 1) );
+                src = compose( line, lo, hi );
+                to_screen( (uint32_t)line * vid_pitch + lo, src + lo, (uint32_t)(hi - lo + 1), src != linebuf );
             } else {
                 flush_high( line, lo, hi );
             }
             dirty_lo[line] = 1;
             dirty_hi[line] = 0;
+        }
+        if ( windowed ) {
+            sys_video_send( &tab->runs );
         }
         return;
     }

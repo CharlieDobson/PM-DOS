@@ -71,8 +71,8 @@
    if the tag's TEST setting says so.  The screen is NOT cleared and no
    mode is set.  "tag" is the application's two letters, which begin
    the names of its test settings in the environment: "PW" for PMWRITE
-   reads PWTEST, PWHOLD, PWVIDEO and PWCUT; "MP" for MPLAY reads MPTEST,
-   MPHOLD, MPVIDEO and MPCUT. */
+   reads PWTEST, PWHOLD, PWVIDEO, PWWIN and PWCUT; "MP" for MPLAY reads
+   MPTEST, MPHOLD, MPVIDEO, MPWIN and MPCUT. */
 void  disp_init( const char *tag );
 
 /* The screen as DOS programs expect it and as it was found: text, the
@@ -92,6 +92,9 @@ void  disp_done( void );
 /*   DB_LFBHI    a VBE linear frame buffer of 15, 16, 24 or 32 bits a  */
 /*               pixel - still 256 colors to the program, turned into  */
 /*               the screen's pixels as they are copied out            */
+/*   DB_WIN8     a VBE mode with no frame buffer, a byte a pixel: the  */
+/*               kernel copies to it through the BIOS's window         */
+/*   DB_WINHI    ...and one of 15, 16, 24 or 32 bits a pixel           */
 /*   DB_PLANAR   the VGA's own 16-color planes: 640x480 is BIOS mode   */
 /*               12h, 800x600 BIOS mode 6Ah where the card has it      */
 /*                                                                     */
@@ -100,10 +103,12 @@ void  disp_done( void );
 /* disp_set_mode.                                                      */
 /*                                                                     */
 /* FOR TESTING, the tag's VIDEO setting (PWVIDEO, MPVIDEO) narrows the */
-/* choice to one kind: 4 (planar only), 8, 15, 16, 24 or 32 (a linear  */
-/* frame buffer of that depth only).                                   */
+/* choice to one kind: 4 (planar only), 8, 15, 16, 24 or 32 (a VBE     */
+/* mode of that depth only).  The tag's WIN setting (PWWIN, MPWIN)     */
+/* leaves the frame buffers out, so that a card which has them is      */
+/* drawn on through the BIOS's window.                                 */
 /* ------------------------------------------------------------------ */
-enum { DB_TEXT, DB_PLANAR, DB_LFB8, DB_LFBHI };
+enum { DB_TEXT, DB_PLANAR, DB_LFB8, DB_LFBHI, DB_WIN8, DB_WINHI };
 
 typedef struct {
     uint8_t  backend;           /* DB_* */

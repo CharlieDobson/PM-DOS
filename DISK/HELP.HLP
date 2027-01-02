@@ -4486,7 +4486,7 @@ With no switch, the shell starts the way it was last left.
     EGA; the others are 640 by 480 and need a VGA.
 
 /256
-    With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs VBE 2.0.
+    With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs a Super VGA card.
 
 \bRelated Commands\p
 
@@ -6785,9 +6785,10 @@ the Options menu turns the equalizer off for those files.
 \bScreens and settings\p
 
 Screen on the View menu changes between the text screen and graphics
-screens of 640 by 480 up to 1280 by 1024.  The two largest need a video
-BIOS with VBE 2.0 or later.  The screen, the volume, the equalizer and
-the other settings are kept in MPLAY.INI, beside MPLAY.EXE.
+screens of 640 by 480 up to 1280 by 1024.  The two largest screen sizes
+need a Super VGA card with 1MB of video memory for 1024 x 768 and 2MB
+for 1280 x 1024.  The screen, the volume, the equalizer and the other
+settings are kept in MPLAY.INI, beside MPLAY.EXE.
  
                                      
 .context MPLAY--Examples
@@ -7398,10 +7399,10 @@ To edit a plain text file, see <\aEDIT\vEDIT\v>.
 PMWRITE runs on the text screen and on graphics screens of 640 by 480,
 800 by 600, 1024 by 768 and 1280 by 1024.  Display on the View menu
 changes from one to another while the program runs, and the choice is
-remembered in PMWRITE.INI, beside PMWRITE.EXE.  The two largest sizes
-need a video BIOS with VBE 2.0 or later; without one, 640 by 480 and
-800 by 600 are shown in sixteen colors.  The View menu also shows or
-hides the toolbar, the ruler and the status bar.
+remembered in PMWRITE.INI, beside PMWRITE.EXE.  The two largest screen
+sizes need a Super VGA card.  On plain VGA, 640 x 480 and 800 x 600 are
+shown in 16 colors.  The View menu also shows or hides the toolbar, the
+ruler and the status bar.
 
 \bWhat it opens and saves\p
 

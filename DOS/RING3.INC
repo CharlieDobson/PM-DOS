@@ -958,8 +958,9 @@ rpf_lowmem:
         xor     bl,bl
         ret
 
-; F1h/1Fh, VBE: the two blocks the BIOS answers into and the palette
-; come and go through EDI.  Everything else is a mode or a count - and
+; F1h/1Fh, VBE: the two blocks the BIOS answers into, the palette and
+; VBF_CHIP's block come and go through EDI.  Everything else is a mode
+; or a count - and
 ; VBF_BIOS's EBX, ECX and EDX are numbers the BIOS reads.
 rpf_vbe:
         mov     bl,P_DI
@@ -969,6 +970,11 @@ rpf_vbe:
         je      rpf_out
         cmp     byte ptr [ebp+F_EAX+2],VBF_PALETTE
         je      rpf_out
+        cmp     byte ptr [ebp+F_EAX+2],VBF_CHIP
+        je      rpf_out
+        mov     bl,P_SI                         ; VBF_PUT's list of runs;
+        cmp     byte ptr [ebp+F_EAX+2],VBF_PUT  ; the pointers in it are
+        je      rpf_out                         ; VBANK.INC's to check
         xor     bl,bl
         ret
 

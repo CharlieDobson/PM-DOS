@@ -12,7 +12,7 @@
  * own, and so is every line of it: a native PM-DOS program, flat and
  * 32-bit, that reaches the screen, the disk and other programs through
  * the kernel.  What that buys is long file names in every list, a
- * 640x480 screen in 256 colors where the video BIOS has VBE 2.0, and
+ * 640x480 screen in 256 colors on a Super VGA card, and
  * no swapping to disk to make room for a program - the kernel gives
  * each one a slot of its own.  What it costs is the Task Swapper,
  * which was the MS-DOS Shell freezing one DOS program to run another:
@@ -58,7 +58,7 @@ static const char usage[] =
     "            30, M2 for 34, H1 for 43 or H2 for 60.  L and H1 are\r\n"
     "            640x350 and run on an EGA; the others are 640x480 and\r\n"
     "            need a VGA.\r\n"
-    "  /256      With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs VBE 2.0.\r\n"
+    "  /256      With /G:M1, /G:M2 or /G:H2: 256 colors.  Needs a Super VGA card.\r\n"
     "\r\n"
     "With no switch the shell starts the way it was last left.\r\n";
 

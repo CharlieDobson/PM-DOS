@@ -32,7 +32,7 @@ FTP, TELNET, WGET with HTTPS, SNTP and PING
 Runs Windows 3.1 and Windows for Workgroups 3.11
 Multiple configurations in CONFIG.SYS
 ACPI-aware shutdown command
-VBE 2.0 with linear frame buffer
+256 colors or more on Super VGA cards
 QBasic, which can make EXE files
 Online help (HELP), with every command in it
 
