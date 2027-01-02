@@ -38,6 +38,7 @@
 
 #define PANE_TOOLBAR    0
 #define PANE_PAGE       1
+#define PANE_TABS       2
 
 enum { CMD_NONE,
        CMD_NEWTAB, CMD_OPEN, CMD_SAVEAS, CMD_CLOSETAB, CMD_EXIT,

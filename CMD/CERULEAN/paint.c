@@ -16,12 +16,27 @@
  * above - and drawn solid.  Text is drawn through gfx_cover over
  * whatever the picture holds.
  *
+ * ON A SCREEN OF SIXTEEN COLORS A FILL IS TWO OR THREE OF THEM MIXED.
+ * The nearest of the sixteen to most colors of a page is a grey, so a
+ * page drawn in nearest colors is a page in black, white and grey: a
+ * forum's dull blue came out dark grey on a plain VGA.  A fill is
+ * drawn there as a pattern of colors in the shares that give the color
+ * wanted (mix_find), set out from the corner of the page, not of the
+ * screen, so that what scrolls and what is painted after still meet.
+ * A color close to one of the sixteen is that one, solid.  Text, and
+ * anything too thin to hold a pattern - a border, an underline, the
+ * rows a bullet is made of - is one color: the nearest to the color
+ * wanted made as strong as its brightness allows (ink_of), so that a
+ * link in a dull blue is blue and not grey.  A screen of 256 colors is
+ * drawn as before.
+ *
  * Only what lies between the top and the bottom of the clip rectangle
  * is visited at all: every box knows how far what is in it reaches
  * (box->top, box->bottom).
  */
 #include "layint.h"
 #include "forms.h"
+#include "image.h"
 #include "disp.h"
 
 int input_kind( const NODE *node );     /* LAYOUT.C */
@@ -58,16 +73,6 @@ static int phase_of( const BOX *box, int in_lines )
     return in_lines ? PH_NONE : PH_FLOW;
 }
 
-static int pixel_of( PAINT *pt, uint32_t rgb )
-{
-    rgb &= 0xFFFFFF;
-    if ( pt->last_pixel < 0 || rgb != pt->last_rgb ) {
-        pt->last_rgb = rgb;
-        pt->last_pixel = gfx_rgb( rgb );
-    }
-    return pt->last_pixel;
-}
-
 /* "color" (0xAARRGGBB) over "under" */
 static uint32_t over( uint32_t under, uint32_t color )
 {
@@ -82,10 +87,330 @@ static uint32_t over( uint32_t under, uint32_t color )
     return (red << 16) | (green << 8) | blue;
 }
 
+/* ------------------------------------------------------------------ */
+/* sixteen colors                                                      */
+/* ------------------------------------------------------------------ */
+#define MIX_KEPT        24      /* the colors whose mixes are remembered */
+#define MIX_SHARES      16      /* a pattern's pixels: 4 by 4 */
+#define MIX_TRIED       6       /* the nearest of the sixteen a mix is made from */
+#define MIX_THIN        2       /* a fill this thin is one color */
+#define MIX_NEAR        800     /* this near one of the sixteen (squares, three parts) is that one */
+/* Of two mixes as near the color, the one that shows least as a pattern
+   is wanted.  What two colors of a mix are apart in hue costs a 64th of
+   it (squares), and what they are apart in brightness the same: light
+   blue is white, light cyan and light blue, which are all blue, before
+   it is light cyan and light magenta, which only add up to it. */
+#define MIX_HUE         64
+#define MIX_BRIGHT      64
+#define INK_GREY        24      /* a color whose parts are this near each other is a grey */
+#define INK_MOST        3       /* how many times as strong a color is made, at most */
+
+typedef struct {
+    uint32_t rgb;
+    uint8_t  used;
+    uint8_t  solid;                 /* one color: tile[0] */
+    uint8_t  tile[MIX_SHARES];      /* the color of each pixel of a pattern, by mix_order's number */
+} MIX;
+
+static MIX          mixes[MIX_KEPT];
+static unsigned int mix_turn;           /* the next one to give up its place */
+static uint8_t      as_light[256];      /* a part of a color as the light of it... */
+static uint8_t      as_part[256];       /* ...and light as the part that gives it */
+static uint8_t      vga_part[16][3], vga_light[16][3];
+static int          vga_bright[16];     /* how bright each of the sixteen looks */
+static uint32_t     vga_clash[16][16];  /* what two of them in one mix cost */
+static int          mix_ready;
+
+/* the order in which a pattern's pixels are given out */
+static const uint8_t mix_order[4][4] = {
+    {  0,  8,  2, 10 }, { 12,  4, 14,  6 }, {  3, 11,  1,  9 }, { 15,  7, 13,  5 }
+};
+
+static unsigned int part_apart( int one, int other )
+{
+    return (unsigned int)((one - other) * (one - other));
+}
+
+static int bright_of( int red, int green, int blue )
+{
+    return (2 * red + 5 * green + blue) / 8;
+}
+
+/* A screen shows a part of 128 at about a quarter of the light of 255,
+   not half, so colors are mixed as light and the mix turned back.  The
+   square and its root are near enough to the screen's curve. */
+static void mix_tables( void )
+{
+    unsigned int value, light, root = 0;
+    int          color, other;
+
+    for ( value = 0; value < 256; value++ ) {
+        as_light[value] = (uint8_t)((value * value + 127) / 255);
+    }
+    for ( light = 0; light < 256; light++ ) {
+        while ( root < 255 && (root + 1) * (root + 1) <= light * 255 ) {
+            root++;
+        }
+        as_part[light] = (uint8_t)root;
+    }
+    for ( color = 0; color < 16; color++ ) {
+        uint32_t rgb = palette_rgb( color );
+
+        vga_part[color][0] = (uint8_t)(rgb >> 16);
+        vga_part[color][1] = (uint8_t)(rgb >> 8);
+        vga_part[color][2] = (uint8_t)rgb;
+        vga_light[color][0] = as_light[vga_part[color][0]];
+        vga_light[color][1] = as_light[vga_part[color][1]];
+        vga_light[color][2] = as_light[vga_part[color][2]];
+        vga_bright[color] = bright_of( vga_part[color][0], vga_part[color][1], vga_part[color][2] );
+    }
+    for ( color = 0; color < 16; color++ ) {
+        for ( other = 0; other < 16; other++ ) {
+            /* hue: red and blue with the brightness taken out */
+            unsigned int hue = part_apart( vga_part[color][0] - vga_bright[color],
+                                           vga_part[other][0] - vga_bright[other] )
+                               + part_apart( vga_part[color][2] - vga_bright[color],
+                                             vga_part[other][2] - vga_bright[other] );
+
+            vga_clash[color][other] = hue / MIX_HUE
+                                      + part_apart( vga_bright[color], vga_bright[other] ) / MIX_BRIGHT;
+        }
+    }
+    mix_ready = 1;
+}
+
+/* how far "rgb" is from each of the sixteen -> the nearest */
+static int vga_nearest( uint32_t rgb, unsigned int *apart )
+{
+    int          red = (int)((rgb >> 16) & 0xFF), green = (int)((rgb >> 8) & 0xFF), blue = (int)(rgb & 0xFF);
+    int          color, best = 0;
+    unsigned int gap, least = 0;
+
+    for ( color = 0; color < 16; color++ ) {
+        gap = part_apart( vga_part[color][0], red ) + part_apart( vga_part[color][1], green )
+              + part_apart( vga_part[color][2], blue );
+        if ( apart != NULL ) {
+            apart[color] = gap;
+        }
+        if ( color == 0 || gap < least ) {
+            least = gap;
+            best = color;
+        }
+    }
+    return best;
+}
+
+/* The mix for "rgb": one of the sixteen when it is near enough, and
+   otherwise the two or three of the MIX_TRIED nearest, in sixteenths,
+   that come nearest - 15 pairs in 15 shares and 20 threes in 105. */
+static void mix_find( uint32_t rgb, MIX *mix )
+{
+    int          want[3], tried[MIX_TRIED], taken[16], colors[3], shares[3], best_colors[3], best_shares[3];
+    int          first, second, third, part, index, color, fill;
+    unsigned int apart[16], cost, clash, least = 0xFFFFFFFFUL;
+
+    want[0] = (int)((rgb >> 16) & 0xFF);
+    want[1] = (int)((rgb >> 8) & 0xFF);
+    want[2] = (int)(rgb & 0xFF);
+    mix->rgb = rgb;
+    mix->used = 1;
+    mix->solid = 1;
+    mix->tile[0] = (uint8_t)vga_nearest( rgb, apart );
+    if ( apart[mix->tile[0]] <= MIX_NEAR ) {
+        return;
+    }
+    for ( color = 0; color < 16; color++ ) {
+        taken[color] = 0;
+    }
+    for ( index = 0; index < MIX_TRIED; index++ ) {
+        tried[index] = -1;
+        for ( color = 0; color < 16; color++ ) {
+            if ( !taken[color] && (tried[index] < 0 || apart[color] < apart[tried[index]]) ) {
+                tried[index] = color;
+            }
+        }
+        taken[tried[index]] = 1;
+    }
+    best_colors[0] = best_colors[1] = best_colors[2] = mix->tile[0];
+    best_shares[0] = MIX_SHARES;
+    best_shares[1] = best_shares[2] = 0;
+    for ( first = 0; first < MIX_TRIED - 1; first++ ) {
+        for ( second = first + 1; second < MIX_TRIED; second++ ) {
+            /* third == second: the two alone */
+            for ( third = second; third < MIX_TRIED; third++ ) {
+                colors[0] = tried[first];
+                colors[1] = tried[second];
+                colors[2] = tried[third];
+                clash = vga_clash[colors[0]][colors[1]];
+                if ( third != second ) {
+                    clash = MAX( clash, MAX( vga_clash[colors[0]][colors[2]], vga_clash[colors[1]][colors[2]] ) );
+                }
+                if ( clash >= least ) {
+                    continue;           /* no shares of these can do better */
+                }
+                for ( shares[0] = 1; shares[0] < MIX_SHARES; shares[0]++ ) {
+                    for ( shares[1] = 1; shares[0] + shares[1] <= MIX_SHARES; shares[1]++ ) {
+                        shares[2] = MIX_SHARES - shares[0] - shares[1];
+                        if ( (third == second) != (shares[2] == 0) ) {
+                            continue;   /* two colors have two shares, three have three */
+                        }
+                        cost = clash;
+                        for ( part = 0; part < 3; part++ ) {
+                            unsigned int light = ((unsigned int)vga_light[colors[0]][part] * (unsigned int)shares[0]
+                                                  + (unsigned int)vga_light[colors[1]][part] * (unsigned int)shares[1]
+                                                  + (unsigned int)vga_light[colors[2]][part] * (unsigned int)shares[2]
+                                                  + MIX_SHARES / 2) / MIX_SHARES;
+
+                            cost += part_apart( as_part[light], want[part] );
+                        }
+                        if ( cost < least ) {
+                            least = cost;
+                            for ( part = 0; part < 3; part++ ) {
+                                best_colors[part] = colors[part];
+                                best_shares[part] = shares[part];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /* the darkest first: the pattern's pixels are given out in an order
+       that spreads each color's evenly */
+    for ( first = 0; first < 2; first++ ) {
+        for ( second = first + 1; second < 3; second++ ) {
+            if ( vga_bright[best_colors[second]] < vga_bright[best_colors[first]] ) {
+                color = best_colors[first];
+                best_colors[first] = best_colors[second];
+                best_colors[second] = color;
+                color = best_shares[first];
+                best_shares[first] = best_shares[second];
+                best_shares[second] = color;
+            }
+        }
+    }
+    fill = 0;
+    for ( index = 0; index < 3; index++ ) {
+        for ( part = 0; part < best_shares[index] && fill < MIX_SHARES; part++ ) {
+            mix->tile[fill++] = (uint8_t)best_colors[index];
+        }
+    }
+    while ( fill < MIX_SHARES ) {
+        mix->tile[fill++] = (uint8_t)best_colors[2];
+    }
+    mix->solid = (uint8_t)(mix->tile[0] == mix->tile[MIX_SHARES - 1]);
+}
+
+/* the mix for a color: one of the MIX_KEPT last asked for, or found now */
+static const MIX *mix_of( uint32_t rgb )
+{
+    unsigned int index;
+    MIX         *mix;
+
+    if ( !mix_ready ) {
+        mix_tables();
+    }
+    for ( index = 0; index < MIX_KEPT; index++ ) {
+        if ( mixes[index].used && mixes[index].rgb == rgb ) {
+            return &mixes[index];
+        }
+    }
+    mix = &mixes[mix_turn];
+    mix_turn = (mix_turn + 1) % MIX_KEPT;
+    mix_find( rgb, mix );
+    return mix;
+}
+
+/* The one of the sixteen for text and thin lines.  The nearest to a
+   dull color is a grey; the color is first made as strong as it can be
+   at the brightness it has - each part moved away from the brightness,
+   as far as one of them reaches 0 or 255 - and the nearest to that
+   taken.  A grey stays a grey, and a color keeps how light it is. */
+static int ink_of( uint32_t rgb )
+{
+    int part[3], index, bright, low, high, times = INK_MOST * 16;
+
+    if ( !mix_ready ) {
+        mix_tables();
+    }
+    part[0] = (int)((rgb >> 16) & 0xFF);
+    part[1] = (int)((rgb >> 8) & 0xFF);
+    part[2] = (int)(rgb & 0xFF);
+    low = MIN( part[0], MIN( part[1], part[2] ) );
+    high = MAX( part[0], MAX( part[1], part[2] ) );
+    if ( high - low >= INK_GREY ) {
+        bright = bright_of( part[0], part[1], part[2] );
+        /* "times" is in sixteenths: the most that keeps every part in 0 to 255 */
+        for ( index = 0; index < 3; index++ ) {
+            if ( part[index] < bright ) {
+                times = MIN( times, bright * 16 / (bright - part[index]) );
+            } else if ( part[index] > bright ) {
+                times = MIN( times, (255 - bright) * 16 / (part[index] - bright) );
+            }
+        }
+        if ( times > 16 ) {
+            for ( index = 0; index < 3; index++ ) {
+                part[index] = bright + (part[index] - bright) * times / 16;
+                part[index] = part[index] < 0 ? 0 : part[index] > 255 ? 255 : part[index];
+            }
+        }
+    }
+    return vga_nearest( ((uint32_t)part[0] << 16) | ((uint32_t)part[1] << 8) | (uint32_t)part[2], NULL );
+}
+
+/* a color as the one pixel number for it: text, and a fill where the
+   screen has the colors */
+static int pixel_of( PAINT *pt, uint32_t rgb )
+{
+    rgb &= 0xFFFFFF;
+    if ( pt->last_pixel < 0 || rgb != pt->last_rgb ) {
+        pt->last_rgb = rgb;
+        pt->last_pixel = gfx_colors == 16 ? ink_of( rgb ) : gfx_rgb( rgb );
+    }
+    return pt->last_pixel;
+}
+
+/* a rectangle of the screen in "rgb", inside the clip rectangle */
+static void fill_screen( PAINT *pt, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb )
+{
+    const MIX *mix;
+    int32_t    left, top, right, bottom, row, col;
+
+    rgb &= 0xFFFFFF;
+    if ( gfx_colors != 16 || w <= MIX_THIN || h <= MIX_THIN ) {
+        gfx_rect( (int)x, (int)y, (int)w, (int)h, pixel_of( pt, rgb ) );
+        return;
+    }
+    mix = mix_of( rgb );
+    if ( mix->solid ) {
+        gfx_rect( (int)x, (int)y, (int)w, (int)h, mix->tile[0] );
+        return;
+    }
+    left = MAX( x, MAX( (int32_t)pt->x0, 0 ) );
+    top = MAX( y, MAX( (int32_t)pt->y0, 0 ) );
+    right = MIN( x + w - 1, MIN( (int32_t)pt->x1, (int32_t)gfx_width - 1 ) );
+    bottom = MIN( y + h - 1, MIN( (int32_t)pt->y1, (int32_t)gfx_height - 1 ) );
+    if ( left > right || top > bottom ) {
+        return;
+    }
+    for ( row = top; row <= bottom; row++ ) {
+        uint8_t       *to = gfx_row( (int)row );
+        const uint8_t *order = mix_order[(row - pt->dy) & 3];
+
+        if ( to == NULL ) {
+            continue;
+        }
+        for ( col = left; col <= right; col++ ) {
+            to[col] = mix->tile[order[(col - pt->dx) & 3]];
+        }
+    }
+    gfx_dirty( (int)left, (int)top, (int)right, (int)bottom );
+}
+
 static void fill( PAINT *pt, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb )
 {
     if ( w > 0 && h > 0 ) {
-        gfx_rect( (int)(x + pt->dx), (int)(y + pt->dy), (int)w, (int)h, pixel_of( pt, rgb ) );
+        fill_screen( pt, x + pt->dx, y + pt->dy, w, h, rgb );
     }
 }
 
@@ -875,7 +1200,7 @@ void paint_document( const LAYOUT *lay, int screen_x, int screen_y, int32_t scro
     pt.last_rgb = 0;
     pt.last_pixel = -1;
     gfx_clip( clip_x0, clip_y0, clip_x1, clip_y1 );
-    gfx_rect( clip_x0, clip_y0, clip_x1 - clip_x0 + 1, clip_y1 - clip_y0 + 1, pixel_of( &pt, lay->canvas ) );
+    fill_screen( &pt, clip_x0, clip_y0, (int32_t)clip_x1 - clip_x0 + 1, (int32_t)clip_y1 - clip_y0 + 1, lay->canvas );
     if ( lay->canvas_back != NULL && lay->canvas_back->background_image != NULL && lay->owner != NULL ) {
         /* the page's picture, set out from the page's corner and as far
            as the page or the window reaches */

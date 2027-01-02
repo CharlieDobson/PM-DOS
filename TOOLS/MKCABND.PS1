@@ -57,6 +57,7 @@ $roots = @(
     @{ n = 'Microsoft RSA Root Certificate Authority 2017';      t = '73A5E64A3BFF8316FF0EDCCC618A906E4EAE4D74' },
     @{ n = 'Microsoft ECC Root Certificate Authority 2017';      t = '999A64C37FF47D9FAB95F14769891460EEC4C3C5' },
     @{ n = 'Go Daddy Root Certificate Authority - G2';           t = '47BEABC922EAE80E78783462A79F45C254FDE68B' },
+    @{ n = 'GoDaddy TLS Root CA - R1 (2025)';                    t = 'C6FC6A49610C09CB640E250CCB05CDE834660517' },
     @{ n = 'Starfield Root Certificate Authority - G2';          t = 'B51C067CEE2B0C3DF855AB2D92F4FE39D4E70F0E' },
     @{ n = 'Starfield Services Root Certificate Authority - G2'; t = '925A8F8D2C6D04E0665F596AFF22D863E8256F3F' },
     @{ n = 'Amazon Root CA 1';                                   t = '8DA7F965EC5EFC37910F1C6E59FDC1CC6A6EDE16' },

@@ -353,8 +353,9 @@ a web server without showing the file, see [[WGET]].
 Each tab holds one page and its own history.  Ctrl+T opens a new tab
 and Ctrl+W closes the current tab.  Ctrl+Tab moves to the next tab.
 Shift+click on a link, or a click with the middle mouse button, opens
-the link in a new tab.  A click with the middle mouse button on a tab
-closes that tab.
+the link in a new tab.  A click on the box at the right end of a tab
+closes that tab, and so does a click with the middle mouse button
+anywhere on the tab.
 
 {b}Keys{p}
 
@@ -375,6 +376,8 @@ closes that tab.
 
 Cerulean needs a graphics screen of at least 640 by 480.  To change the
 screen while Cerulean is running, choose Screen from the View menu.
+On a display card that offers only 16 colors, Cerulean mixes the colors
+of a page from those 16.
 
 {b}Secure pages{p}
 

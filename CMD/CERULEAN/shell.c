@@ -13,8 +13,10 @@
  * character typed replaces it; Enter goes there, Esc puts back the
  * address of the page shown.
  *
- * THE TABS are cells too: each its page's title and an x that closes
- * it, and a + after the last that opens another.
+ * THE TABS are a pane, a row of cells high: each its page's title and
+ * a box with a cross in it that closes the tab, and a + after the last
+ * that opens another.  The box is drawn, not a letter of the font: an
+ * "x" in a cell was not seen for a button.
  */
 #include "cer.h"
 
@@ -92,9 +94,16 @@ static int tool_x, tool_y, tool_w, tool_h;
 static int held = -1, hot = -1;         /* the button held down, the one under the pointer */
 static int phase;                       /* where the ring's gap is */
 static uint32_t phase_at;
-static struct {
-    int held, hot, phase, back, forward, stop, page;
-} tool_seen;
+/* What the toolbar showed when it was last compared, and what it is
+   painted from.  A pane is painted later in the turn than it is
+   compared, and a page can start or finish in between: painted from
+   the tabs as they are by then, a picture could be left that the next
+   comparison takes for up to date. */
+typedef struct {
+    int held, hot, phase, back, forward, stop, page, newtab;
+} TOOLBAR;
+
+static TOOLBAR tool_seen;
 
 static const char *hint;                /* app_status's */
 static int menu_row_set = -1;
@@ -461,8 +470,8 @@ static int eighth( int dx, int dy )
     return dx >= 0 ? (dy >= 0 ? 1 : 7) : (dy >= 0 ? 3 : 5);
 }
 
-/* the ring: white on cerulean, with a gap where "phase" says */
-static void ring_paint( int x, int y )
+/* the ring: white on cerulean, with a gap where "gap" says */
+static void ring_paint( int x, int y, int gap )
 {
     static uint8_t pixels[RING * RING];
     int            blue = gfx_rgb( 0x007BA7UL ), white = gfx_rgb( 0xFFFFFFUL ), row, col;
@@ -474,16 +483,29 @@ static void ring_paint( int x, int y )
             int dx = 2 * col - (RING - 1), dy = 2 * row - (RING - 1), far2 = dx * dx + dy * dy;
 
             pixels[row * RING + col] =
-                (uint8_t)(far2 >= 18 * 18 && far2 <= 26 * 26 && eighth( dx, dy ) != (phase & 7) ? white : blue);
+                (uint8_t)(far2 >= 18 * 18 && far2 <= 26 * 26 && eighth( dx, dy ) != (gap & 7) ? white : blue);
         }
     }
     gfx_frame( x - 2, y - 2, RING + 4, RING + 4, FR_SUNKEN );
     gfx_blit( x, y, RING, RING, pixels, RING );
 }
 
+/* whether a button was one that can be pressed, at the last comparison */
+static int tool_shows( int cmd )
+{
+    switch ( cmd ) {
+    case CMD_BACK:      return tool_seen.back;
+    case CMD_FORWARD:   return tool_seen.forward;
+    case CMD_STOP:      return tool_seen.stop;
+    case CMD_REFRESH:   return tool_seen.page;
+    case CMD_NEWTAB:    return tool_seen.newtab;
+    }
+    return 1;
+}
+
 static void tool_paint( int pane, int x0, int y0, int x1, int y1 )
 {
-    int index, x, y, width, down, len;
+    int index, x, y, width, down, len, can;
 
     (void)pane;
     gfx_rect( x0, y0, x1 - x0 + 1, y1 - y0 + 1, pal.px_face );
@@ -496,25 +518,26 @@ static void tool_paint( int pane, int x0, int y0, int x1, int y1 )
         }
         x = button_x( index );
         width = button_w( index );
-        down = index == held;
+        down = index == tool_seen.held;
+        can = tool_shows( buttons[index].cmd );
         if ( down ) {
             gfx_frame( x, y, width, BTN_H, FR_SUNKEN );
-        } else if ( index == hot && app_can( buttons[index].cmd ) ) {
+        } else if ( index == tool_seen.hot && can ) {
             gfx_frame( x, y, width, BTN_H, FR_RAISED );
         }
         len = (int)str_len( buttons[index].label );
-        gfx_icon( x + (width - 16) / 2 + down, y + 5 + down, buttons[index].rows, pal.px_ink,
-                  !app_can( buttons[index].cmd ) );
+        gfx_icon( x + (width - 16) / 2 + down, y + 5 + down, buttons[index].rows, pal.px_ink, !can );
         gfx_text( x + (width - len * CELL_W) / 2 + down, y + 24 + down, buttons[index].label, len,
-                  app_can( buttons[index].cmd ) ? pal.px_ink : pal.px_shade, -1 );
+                  can ? pal.px_ink : pal.px_shade, -1 );
     }
-    ring_paint( tool_x + tool_w - RING - 8, tool_y + (tool_h - RING) / 2 );
+    ring_paint( tool_x + tool_w - RING - 8, tool_y + (tool_h - RING) / 2, tool_seen.phase );
 }
 
 static void tool_draw( void )
 {
     static int defined;
     const TAB *tab = TAB_NOW;
+    TOOLBAR    now;
 
     if ( !defined ) {
         pane_define( PANE_TOOLBAR, tool_paint );
@@ -525,17 +548,17 @@ static void tool_draw( void )
     }
     pane_rect( PANE_TOOLBAR, &tool_x, &tool_y, &tool_w, &tool_h );
     /* painted again only when something on it would look different */
-    if ( tool_seen.held != held || tool_seen.hot != hot || tool_seen.phase != phase ||
-         tool_seen.back != tab_can_back( tab ) || tool_seen.forward != tab_can_forward( tab ) ||
-         tool_seen.stop != tab_busy( tab ) || tool_seen.page != app_can( CMD_REFRESH ) ) {
+    now.held = held;
+    now.hot = hot;
+    now.phase = phase;
+    now.back = tab_can_back( tab ) != 0;
+    now.forward = tab_can_forward( tab ) != 0;
+    now.stop = tab_busy( tab ) != 0;
+    now.page = app_can( CMD_REFRESH ) != 0;
+    now.newtab = app_can( CMD_NEWTAB ) != 0;
+    if ( mem_cmp( &now, &tool_seen, sizeof( now ) ) != 0 ) {
+        mem_cpy( &tool_seen, &now, sizeof( tool_seen ) );
         pane_damage_all( PANE_TOOLBAR );
-        tool_seen.held = held;
-        tool_seen.hot = hot;
-        tool_seen.phase = phase;
-        tool_seen.back = tab_can_back( tab );
-        tool_seen.forward = tab_can_forward( tab );
-        tool_seen.stop = tab_busy( tab );
-        tool_seen.page = app_can( CMD_REFRESH );
     }
 }
 
@@ -588,7 +611,88 @@ static int tab_width( void )
     return width > TAB_WIDEST ? TAB_WIDEST : width < 6 ? 6 : width;
 }
 
-static void tabs_draw( void )
+/* the cross in a tab's close box: gfx_icon's sixteen rows */
+static const char *const icon_close[16] = {
+    "................", "................", "................", "................",
+    "................", "....##....##....", ".....##..##.....", "......####......",
+    ".......##.......", "......####......", ".....##..##.....", "....##....##....",
+    "................", "................", "................", "................" };
+
+/* what the strip showed when it was last compared, and what it is
+   painted from (as the toolbar: tool_seen) */
+typedef struct {
+    int     count, front, width, phase;
+    uint8_t busy[TABS_MOST];
+    char    title[TABS_MOST][TAB_WIDEST + 1];
+} TABSTRIP;
+
+static TABSTRIP strip_seen;
+static int      strip_x, strip_y, strip_w, strip_h;
+
+/* the strip as it is now: the tabs, their titles, and which are busy */
+static void strip_now( TABSTRIP *now )
+{
+    int index;
+
+    mem_set( now, 0, sizeof( *now ) );
+    now->count = ntabs;
+    now->front = cur_tab;
+    now->width = tab_width();
+    for ( index = 0; index < ntabs; index++ ) {
+        tab_title( &tabs[index], now->title[index], sizeof( now->title[index] ) );
+        now->busy[index] = (uint8_t)(tab_busy( &tabs[index] ) != 0);
+        if ( now->busy[index] ) {
+            now->phase = phase & 3;     /* the mark that turns shows only on a busy tab */
+        }
+    }
+}
+
+static void tabs_paint( int pane, int x0, int y0, int x1, int y1 )
+{
+    static const char    spin[] = "|/-\\";
+    const TABSTRIP *now = &strip_seen;
+    int             index, x, width, len, room, box;
+
+    (void)pane;
+    width = now->width * CELL_W;
+    gfx_rect( x0, y0, x1 - x0 + 1, y1 - y0 + 1, 8 );
+    for ( index = 0; index < now->count; index++ ) {
+        x = strip_x + index * width;
+        if ( index == now->front ) {
+            gfx_rect( x, strip_y, width, strip_h, 15 );
+            gfx_hline( x, strip_y, width, 0 );
+            gfx_vline( x, strip_y, strip_h, 0 );
+            gfx_vline( x + width - 1, strip_y, strip_h, 0 );
+        } else {
+            gfx_rect( x, strip_y, width, strip_h, pal.px_face );
+            gfx_hline( x, strip_y, width, pal.px_light );
+            gfx_vline( x, strip_y, strip_h, pal.px_light );
+            gfx_vline( x + width - 1, strip_y, strip_h, pal.px_shade );
+        }
+        if ( now->busy[index] ) {
+            gfx_text( x, strip_y, &spin[now->phase], 1, pal.px_ink, -1 );
+        }
+        len = (int)str_len( now->title[index] );
+        room = now->width - 3;
+        gfx_text( x + CELL_W, strip_y, now->title[index], len > room ? room : len, pal.px_ink, -1 );
+        /* the close box, in the tab's last two cells */
+        box = x + width - 2 * CELL_W;
+        gfx_rect( box, strip_y + 2, 14, 13, pal.px_face );
+        gfx_frame( box, strip_y + 2, 14, 13, FR_RAISED );
+        gfx_icon( box - 1, strip_y, icon_close, pal.px_ink, 0 );
+    }
+    if ( now->count < TABS_MOST ) {
+        x = strip_x + now->count * width;
+        gfx_rect( x, strip_y, 3 * CELL_W, strip_h, pal.px_face );
+        gfx_hline( x, strip_y, 3 * CELL_W, pal.px_light );
+        gfx_vline( x, strip_y, strip_h, pal.px_light );
+        gfx_vline( x + 3 * CELL_W - 1, strip_y, strip_h, pal.px_shade );
+        gfx_text( x + CELL_W, strip_y, "+", 1, pal.px_ink, -1 );
+    }
+}
+
+/* the strip in cells, where there are no panes: a text screen */
+static void tabs_cells( void )
 {
     static const char spin[] = "|/-\\";
     int     row = plan.tabs_row, width = tab_width(), index, col;
@@ -619,6 +723,28 @@ static void tabs_draw( void )
     }
 }
 
+static void tabs_draw( void )
+{
+    static int defined;
+    TABSTRIP   now;
+
+    if ( !defined ) {
+        pane_define( PANE_TABS, tabs_paint );
+        defined = 1;
+    }
+    if ( !pane_place( PANE_TABS, plan.tabs_row, 0, 1, scr_cols ) ) {
+        tabs_cells();
+        return;
+    }
+    pane_rect( PANE_TABS, &strip_x, &strip_y, &strip_w, &strip_h );
+    /* painted again only when the strip would look different */
+    strip_now( &now );
+    if ( mem_cmp( &now, &strip_seen, sizeof( now ) ) != 0 ) {
+        mem_cpy( &strip_seen, &now, sizeof( strip_seen ) );
+        pane_damage_all( PANE_TABS );
+    }
+}
+
 static int tabs_mouse( void )
 {
     int width = tab_width(), index = mouse.col / width;
@@ -634,8 +760,8 @@ static int tabs_mouse( void )
         return 0;
     }
     if ( index < ntabs ) {
-        if ( mouse.col == index * width + width - 2 ) {
-            tab_close( index );
+        if ( mouse.col >= index * width + width - 2 ) {
+            tab_close( index );         /* the close box */
         } else {
             tab_show( index );
         }

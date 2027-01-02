@@ -53606,6 +53606,79 @@ is "c:\utils" now, and no other {u} in the help is a path.  HELP.HLP
 moved; RUNTESTS -All and NLSTESTS all matched.  Delivered the Setup
 media and HD16/HD32 (tree and VM, .bak-20270102-0144).
 
+CERULEAN: 16 COLORS, A CLOSE BOX ON EVERY TAB, GODADDY'S NEW ROOT
+(2027-01-02)
+
+Charlie: "1) vogons.org shows up in grayscale on my VGA monitor but
+the actual site has a blue-ish purple background.  2) we're missing an
+X button on the tab to close.  I can click where the X should be and
+it closes, but there's no visual indicator to tell users to click
+there.  3) Cerulean couldn't load my Dobson Utilities website
+(https://www.shelteringoak.com/du), saying it didn't recognize the
+certificate root.  Does PM-DOS's root need to be updated again?"
+  1. Defect: on a card with no VBE 2.0 linear mode the screen is VGA's
+16 colors (mode 12h or 6Ah), and every page color was drawn as the
+nearest of the 16.  Effect: the nearest to most page colors is a grey,
+so vogons' blue-purple came out dark grey and the page looked
+grayscale.  Seen here with SET CEVIDEO=4, which forces that screen.
+Fix (paint.c): a fill is mixed from two or three of the 16 in a 4x4
+pattern; vogons' background is blue and dark grey by halves.  The
+mix is picked from the six nearest colors, in sixteenths, weighing
+the color error against how far apart the colors of the pattern are,
+so a pale tint is not made of two strong colors.  A color within
+reach of one of the 16 is drawn solid.  The pattern is anchored to
+the page, not the screen, so scrolling leaves no seams.  Text and
+lines one or two pixels thin are not mixed: the color is made as
+strong as its brightness allows and then the nearest of the 16 is
+taken (ink_of), so a link is teal or blue, not grey.  The last 24
+mixes are kept.  256 colors and hi-color draw exactly as before.
+  2. Defect: the close mark of a tab was the letter "x" in one text
+cell.  Effect: nothing there looked like a button.  Fix (shell.c): the
+tab strip is a pane (PANE_TABS) and each tab ends in a drawn raised
+box with a cross, two cells wide; a click on either cell closes the
+tab.  Where the pane cannot be placed the old cells are drawn.
+  Found on the way.  Defect: the strip and the toolbar were painted
+from the state at paint time, while the decision to repaint compared
+the state at draw time.  Effect: a page that went busy between the two
+left a picture the next comparison took for current - the busy mark
+stayed on a tab after the page was done.  Fix: both panes paint from
+the state that was compared (strip_seen, tool_seen).  The New Tab
+button now greys at eight tabs.
+  3. Yes.  Defect: www.shelteringoak.com's chain ends at "GoDaddy TLS
+Root CA - R1" (2025-08-28 to 2040-08-24, RSA 4096, SHA-1 C6FC6A49
+610C09CB 640E250C CB05CDE8 34660517), a root GoDaddy began issuing
+from in 2025; CACERT.BND had only Go Daddy's G2.  Effect: "The
+certificate of www.shelteringoak.com is not from an issuer this
+computer trusts."  Fix: the root is in TOOLS\MKCABND.PS1's list and
+in DISK\CACERT.BND: 27 roots, the other 26 as they were and in the
+same order.  TCPIP.SYS needed no change; MEM /D shows 1,073,152 bytes
+as before.
+  Help (CERULEAN): the box on a tab; 16 colors are mixed.
+  TESTED (QEMU, headless; CERHOST on Windows):
+  - 640x480 in 16 colors: the saved vogons page blue-purple, links
+and headings in color on the Dobson Utilities page, no seams after
+PgDn, Down and Up.
+  - tabs at 800x600 and 1024x768: four and eight tabs, a click on a
+box closes that tab, a click on the title shows the tab, the middle
+button closes, F11 and back, a menu over the strip and away.
+  - https://www.shelteringoak.com/du with the old bundle: the message
+above; with the new: loads, "Secure", pictures and all.  Twelve
+https parts on four connections still load in parallel (5.2 s).
+  - CERHOST: every 256-color picture of the test pages the same byte
+for byte as before the change; heap the same before and after each
+page, in 256 and in 16 colors.
+  NOT TESTED: a real VGA card and monitor, 86Box, 800x600 in 16
+colors (6Ah) with the final build, the speed of a mixed fill on a
+slow machine.
+  DELIVERED: CERULEAN.EXE 293,189 -> 297,373 (two builds the same),
+CACERT.BND 26,212 -> 27,585, HELP.HLP 353,171 -> 353,340 (the old one
+first proved to be a build of the old text).  IMAGES: DISK1-3,
+SETUPUSB.IMG, PMDOSCD.ISO, CD\ and STAGE\ (only the three files and
+SETUP.INF moved; still three disks); HD16.IMG and HD32.IMG patched in
+place.  VM: HD16.IMG and HD32.IMG, the old ones kept as
+.bak-20270102-0214.  A copy of the delivered HD16 booted headless:
+the site loads, CHKDSK clean.  A copy of HD32 boots.  Not committed.
+
 EIGHT SECONDS AT "STARTING PM-DOS...": AN EMPTY SLAVE PLACE WAITED ON
 IN FULL (2027-01-02)
 
