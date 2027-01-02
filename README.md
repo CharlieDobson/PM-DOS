@@ -21,7 +21,7 @@ IT ENTIRELY AT YOUR OWN RISK.
 
 ## Target Minimum System Requirements
 - 80386 CPU
-- 4MB of RAM
+- 4MB of RAM (8MB recommended; 12MB or more for the Cerulean browser)
 
 ## Features
 - FAT12, FAT16, FAT32 and exFAT file systems, with long file names
