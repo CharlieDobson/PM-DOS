@@ -1,8 +1,9 @@
 AUTOEXEC.TXT - what the boot disk holds and how it is used
 
 The boot disk this describes, PMDOS.IMG, was dropped on 2027-01-02
-with PMDOS2.IMG and PMDOS3.IMG.  PM-DOS now starts and installs from
-the Setup disks, the CD and the USB image.
+with PMDOS2.IMG, PMDOS3.IMG and the test disk, TESTS.IMG.  PM-DOS now
+starts and installs from the Setup disks, the CD and the USB image,
+and the tests are in C:\TESTS on the hard disks MKHD.CMD makes.
 
 This is the text that used to sit in AUTOEXEC.BAT as REM lines: the
 same words, kept here so that the batch file is only its commands.

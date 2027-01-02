@@ -53733,3 +53733,30 @@ PMDOSCD.ISO and PMIO.SYS and SETUP.INF in STAGE\ and CD\ (nothing
 else moved); HD16.IMG and HD32.IMG patched in place in the tree and
 the VM (the VM's old ones kept as .bak-20270102-0234); a copy of each
 of the four booted to C:\>.  Not committed.
+
+TESTS.IMG DROPPED TOO (2027-01-02)
+
+Charlie: "only get rid of TESTS.IMG.  I can access the TESTS folder
+from the network on the PM-DOS machine."
+  - BUILD.CMD no longer makes TESTS.IMG; the "No PM-DOS diskettes"
+note names it with the other three.  The tests are in C:\TESTS on the
+hard disks MKHD.CMD makes.  RUNTESTS and NLSTESTS never used it: they
+make their own disks from BIN and BIN\TESTS.
+  - The long-named files LFNTEST.BAT works on were in TESTS.IMG's
+root; MKDISK puts that set only on a floppy, and the one left that
+has it is BIN\TESTS\TESTIMG.IMG (C:\TESTS\TESTIMG.IMG on the hard
+disks), which MOUNT gives a letter.
+  - Comments: BUILD.CMD, TOOLS\DBXRUN.PS1, TOOLS\MKDISK.C (-label,
+-nolfn and the LFN set now name the Setup disks and TESTIMG.IMG), and
+DISK\AUTOEXEC.TXT's note at the top.
+  - VM: B: was TESTS.IMG (86box.cfg fdd_02_fn); that line is gone, so
+B: starts empty as A: does (86box.cfg.bak-20270102-0252).  TESTS.IMG
+deleted from IMAGES and the VM, with the VM's five .bak copies.
+  BUILD.CMD in a mirror (C:\Temp\pmk\v074g): Build OK, BIN and the
+Setup disks the same byte for byte; PMDOSCD.ISO differs only in 442
+bytes of directory record dates.  RUNTESTS: RMFIND and RMTEST ran
+different on all seven rows, from two other changes to BIN since the
+baselines: BIN\TESTS\HWPROBE.TXT (02:18, one more entry in \TESTS) and
+a new CERULEAN.EXE (02:14, 293,189 -> 297,373 bytes, four clusters
+less free).  Without HWPROBE.TXT, RMFIND matched.  No baseline was
+re-recorded.  NLSTESTS: all matched.

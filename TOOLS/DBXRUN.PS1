@@ -2,7 +2,7 @@ param(
     [string]$Hd = '',                            # hard disk image (C:), and the
                                                  # boot disk unless -Floppy is given
     [string]$Floppy = '',                        # boot from this floppy image instead
-    [string]$Floppy2 = '',                       # ...with this one in B: - the test disk
+    [string]$Floppy2 = '',                       # ...with this one in B:
     [string]$Multi = '',                         # optional second disk (D:...)
     [string]$Cd = '',                            # an .iso in an ATAPI CD-ROM drive, the
                                                  # master on the secondary IDE channel
@@ -59,7 +59,7 @@ param(
 # machine's C: - which is how a real machine meets PM-DOS for the first
 # time and was the one boot nothing here had ever made.  What the guest
 # writes to A: is read back with FLOPGET.PL.  -Floppy2 puts a second
-# image in B:, such as IMAGES\TESTS.IMG, which has the tests in \TESTS.
+# image in B:.
 #
 # WHY IT EXISTS.  86Box and DOSBox 0.74 both put a window on the screen
 # of the person at the machine; DOSBox-X with the SDL dummy driver puts

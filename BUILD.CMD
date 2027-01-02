@@ -1,6 +1,6 @@
 @echo off
 rem ===================================================================
-rem BUILD.CMD - build the PM-DOS kernel, a test floppy and the Setup disks
+rem BUILD.CMD - build the PM-DOS kernel, its programs and the Setup disks
 rem
 rem Needs Open Watcom 1.9 (wasm + wlink) on the PATH.  MASM 6.1x also
 rem assembles the sources (ml /c), swap the assembler lines if wanted.
@@ -44,14 +44,11 @@ rem                  the screen fonts of the code pages, which MODE
 rem                  loads into DISPLAY.SYS
 rem
 rem and, in IMAGES\:
-rem     TESTS.IMG    the test disk: every test program, batch file and
-rem                  key file, in \TESTS, and the long-named fixtures
-rem                  in its root.  Not a system disk
 rem     SETUP\       the Setup disks (DISK1.IMG ...), SETUPUSB.IMG and
 rem                  PMDOSCD.ISO, which PM-DOS is started and installed
-rem                  from.  PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG, the
-rem                  diskettes that ran PM-DOS without Setup, were
-rem                  dropped on 2027-01-02
+rem                  from.  PMDOS.IMG, PMDOS2.IMG, PMDOS3.IMG and
+rem                  TESTS.IMG, the diskettes that ran PM-DOS and its
+rem                  tests without Setup, were dropped on 2027-01-02
 rem
 rem BIN\ holds what a PM-DOS disk is MADE OF; IMAGES\ holds the finished
 rem media, which is why the disk images are not in it.  MKHD.CMD turns
@@ -358,8 +355,7 @@ rem kernel, the commands - and BIN\TESTS\ is everything written to prove
 rem one thing about it.  The split is by what SHIPS, so a new test
 rem program lands in TESTS by default and a new COMMAND has to be
 rem named; having to name it is the point.  On the hard-disk images
-rem they land the same way, through MKDISK.EXE's -dir switch, and the
-rem tests have a floppy of their own, TESTS.IMG.
+rem they land the same way, through MKDISK.EXE's -dir switch.
 if not exist BIN\TESTS mkdir BIN\TESTS
 rem IMAGES\ is the third of those: not an ingredient and not a test
 rem program, but the finished disk an emulator mounts.  MKDISK.EXE
@@ -3025,52 +3021,15 @@ echo === TESTIMG.IMG (a disk image, to be mounted as a file) ===
 TOOLS\MKDISK.EXE BIN\TESTS\TESTIMG.IMG BIN\BOOT.BIN DISK\IMGFILE.TXT || goto :fail
 
 rem === No PM-DOS diskettes ===
-rem PMDOS.IMG (the boot disk), PMDOS2.IMG (help) and PMDOS3.IMG
-rem (applications) were dropped on 2027-01-02 (Charlie): they were one
-rem more set to bring up to date with every change, and nothing needed
-rem them.  PM-DOS starts and installs from the Setup disks, the CD and
-rem the USB image (IMAGES\SETUP, below), and MKHD.CMD makes the hard
-rem disks.  What was on which diskette, and why, is in NOTES.TXT and
-rem the history of this file.
-
-rem === TESTS.IMG - the test disk ===
-rem Everything written to prove one thing about the kernel: BIN\TESTS\
-rem and DISK\'s batch, key and data files, all in \TESTS so that the
-rem layout is a hard disk's (C:\TESTS) whichever letter the disk is in.
-rem One floppy held both until 2026-10-08, when it was nearly full.
-rem BOOT.BIN is there because MKDISK takes the BPB from it; a machine
-rem started from this disk says "PMIO.SYS not found", which is the
-rem right answer.  VOL shows its label, PM-DOS TEST.
-rem Not here: TESTIMG.IMG, which is a whole floppy by itself, and the
-rem big 16-bit guests MKHD seeds, which are not built and are 500K.
-echo === TESTS.IMG (the test disk) ===
-TOOLS\MKDISK.EXE IMAGES\TESTS.IMG BIN\BOOT.BIN -label "PM-DOS TEST" -dir ^
-    TESTS BIN\TESTS\DRIVES.EXE BIN\TESTS\LFNAPI.COM BIN\TESTS\HELLO.COM BIN\TESTS\HELLOX.EXE BIN\TESTS\ARGS.COM ^
-    BIN\TESTS\XMSTEST.COM BIN\TESTS\A20TEST.COM BIN\TESTS\MEMPROBE.COM BIN\TESTS\EXECTST.COM BIN\TESTS\TSRTEST.COM ^
-    BIN\TESTS\I13TEST.COM BIN\TESTS\CURTEST.COM BIN\TESTS\DPMITEST.COM BIN\TESTS\DPMI24.COM BIN\TESTS\DEVTEST.COM ^
-    BIN\TESTS\APITEST.COM BIN\TESTS\IDLETEST.COM BIN\TESTS\HOOKTEST.COM BIN\TESTS\VECBACK.COM BIN\TESTS\SCRBACK.COM BIN\TESTS\VIFTEST.COM BIN\TESTS\TRAPBEN.COM BIN\TESTS\MSTEST.COM BIN\TESTS\CLIPTEST.COM BIN\TESTS\LOLTEST.COM BIN\TESTS\RMTEST.COM ^
-    BIN\TESTS\RMFIND.COM BIN\TESTS\PARKTEST.EXE BIN\TESTS\WINTEST.COM BIN\TESTS\PARKWIN.COM ^
-    BIN\TESTS\PARKEXEC.COM BIN\TESTS\PEKID.COM BIN\TESTS\PROBE13.COM BIN\TESTS\SFTSCAN.COM ^
-    BIN\TESTS\XMSREPT.COM BIN\TESTS\CDXTEST.COM BIN\TESTS\CDATEST.COM ^
-    BIN\TESTS\KBTEST.COM BIN\TESTS\INT9TEST.COM ^
-    BIN\TESTS\UDTEST.COM BIN\TESTS\ALLOCTST.COM BIN\TESTS\MCBTEST.COM BIN\TESTS\FCBTEST.COM ^
-    BIN\TESTS\BUFTEST.COM BIN\TESTS\UMBTEST.COM BIN\TESTS\EMSTEST.COM BIN\TESTS\EMS4TEST.COM BIN\TESTS\DEVCRIT.EXE ^
-    BIN\TESTS\I24TEST.COM BIN\TESTS\VFYTEST.EXE BIN\TESTS\IDETEST.EXE BIN\TESTS\HWPROBE.EXE BIN\TESTS\AHCITEST.EXE BIN\TESTS\F32TEST.COM BIN\TESTS\FNDTEST.EXE ^
-    BIN\TESTS\CFGTEST.COM BIN\TESTS\CACHETST.COM BIN\TESTS\VFTEST.COM BIN\TESTS\SHARETST.COM BIN\TESTS\TESTDEV.SYS BIN\TESTS\ANSITEST.COM BIN\TESTS\TESTBLK.SYS BIN\TESTS\IOCDEV.SYS BIN\TESTS\SVTEST.COM BIN\TESTS\SVDEV.SYS BIN\TESTS\DRVTEST.COM BIN\TESTS\CDSTEST.COM BIN\TESTS\NETTEST.COM BIN\TESTS\NDTEST.SYS BIN\TESTS\NDRVTEST.EXE BIN\TESTS\NICTEST.EXE BIN\TESTS\SOCKTEST.EXE BIN\TESTS\SEEKWR.COM BIN\TESTS\BLKTEST.COM BIN\TESTS\RDTEST.COM BIN\TESTS\CTRYDMP.COM BIN\TESTS\NLSTEST.COM BIN\TESTS\KBLTEST.COM BIN\TESTS\LOCKTEST.COM BIN\TESTS\BRKTEST.COM BIN\TESTS\BRK32.EXE ^
-    BIN\TESTS\CTRYTEST.COM BIN\TESTS\CRASH.EXE BIN\TESTS\R3TEST.EXE BIN\TESTS\MS32TEST.EXE BIN\TESTS\CLIP32.EXE BIN\TESTS\RAWKEY.EXE BIN\TESTS\VPICTEST.COM BIN\TESTS\TIMERTST.COM BIN\TESTS\RMIVT.COM BIN\TESTS\IRQXTEST.COM BIN\TESTS\IRQXWAIT.EXE BIN\TESTS\DMATEST.COM BIN\TESTS\DPMIIRQ.COM BIN\TESTS\DPMII32.COM BIN\TESTS\DPMIVEC.COM BIN\TESTS\DPMIV32.COM BIN\TESTS\DPMIEXC.COM BIN\TESTS\DPMIE32.COM BIN\TESTS\DPMINEST.COM BIN\TESTS\VDSTEST.COM BIN\TESTS\NICIRQ.COM BIN\TESTS\PCITEST.EXE BIN\TESTS\IRQTEST.EXE BIN\TESTS\FPUTEST.COM BIN\TESTS\FPU32.EXE BIN\TESTS\DPMIFPU.COM BIN\TESTS\DPMIFP32.COM ^
-    BIN\TESTS\LPTTEST.COM BIN\TESTS\RMSPEED.COM BIN\TESTS\HNDTEST.COM BIN\TESTS\RMFSTEST.COM BIN\TESTS\WINDRV.EXE BIN\TESTS\VBETEST.EXE ^
-    BIN\TESTS\EXECLEAK.EXE BIN\TESTS\SLOTTEST.EXE BIN\TESTS\BIGMEM.EXE BIN\TESTS\LRGTEST.COM BIN\TESTS\ATAPIRD.COM BIN\TESTS\SRSTTEST.COM ^
-    BIN\TESTS\SDSTAT.COM BIN\TESTS\TICKS.COM BIN\TESTS\MOVEPROB.EXE BIN\TESTS\DSPTEST.COM BIN\TESTS\STDSHR.COM BIN\TESTS\STDSHR32.EXE BIN\TESTS\WINSWEEP.EXE BIN\TESTS\TIMEPROB.EXE BIN\TESTS\SPYTICK.EXE DISK\BATTEST.BAT ^
-    DISK\SUB.BAT DISK\CHTEST.BAT DISK\GOTOTEST.BAT DISK\LOOPTEST.BAT DISK\REDTEST.BAT ^
-    DISK\LFNTEST.BAT DISK\CMDTEST.CMD DISK\SUBQ.CMD DISK\BATQ.BAT DISK\CTRLC.BAT DISK\CHAIN1.BAT ^
-    DISK\CHAIN2.BAT DISK\NOLABEL.BAT DISK\SHIFT12.BAT DISK\VDMTEST.BAT DISK\NESTTEST.BAT ^
-    DISK\DISKTEST.BAT DISK\IMGTEST.BAT DISK\DEEPTEST.BAT DISK\FDTEST.BAT DISK\NULTEST.BAT DISK\CRASHTST.BAT DISK\UDTEST.BAT DISK\UNDTEST.BAT DISK\APITEST.BAT ^
-    DISK\LOLTEST.BAT DISK\PARK.BAT DISK\PARKXMS.BAT DISK\SWTEST.BAT ^
-    DISK\DIRTEST.BAT DISK\GLUETEST.BAT DISK\FMTTEST.BAT DISK\FMT1.KEY DISK\FMT2.KEY DISK\RENTEST.BAT DISK\FORFTEST.BAT DISK\KEYTEST.BAT DISK\KEYTEST.KEY DISK\C16TEST.BAT DISK\C16SUB.BAT DISK\XCTEST.CMD DISK\XCEL.BAT ^
-    DISK\BUSTEST.BAT DISK\FPUTEST.BAT DISK\MSTEST.BAT DISK\CLIPTEST.BAT DISK\EDTEST.BAT DISK\FDM1.KEY DISK\ED1.KEY DISK\ED2.KEY DISK\ED3.KEY DISK\ED4.KEY DISK\ED5.KEY DISK\ED6.KEY DISK\ED7.KEY DISK\ED8.KEY DISK\ED9.KEY DISK\ED10.KEY DISK\ED11.KEY DISK\ED12.KEY DISK\ED13.KEY DISK\ED14.KEY DISK\ED15.KEY DISK\ED16.KEY DISK\ED17.KEY DISK\ED18.KEY DISK\EDBIN.DAT DISK\EDTABS.DAT DISK\EDLF.DAT DISK\PMDTEST.BAT DISK\PMD1.KEY DISK\PMD2.KEY DISK\PMD3.KEY DISK\PMD4.KEY DISK\PMD5.KEY DISK\HLPTEST.BAT DISK\HL1.KEY DISK\HL2.KEY DISK\HL3.KEY DISK\HL4.KEY DISK\HL5.KEY ^
-    DISK\DSTEST.BAT DISK\DS1.KEY DISK\DS2.KEY DISK\DS3.KEY DISK\DS4.KEY DISK\DS5.KEY DISK\DS6.KEY DISK\DS7.KEY DISK\DS8.KEY DISK\DS9.KEY DISK\DS10.KEY ^
-    DISK\ATTRTEST.BAT DISK\MVTEST.BAT DISK\DTTEST.BAT DISK\TREETEST.BAT DISK\HELPTEST.BAT DISK\R3TEST.BAT DISK\D32TEST.BAT DISK\BOXTEST.BAT DISK\WINDOS.BAT DISK\BIG16.BAT ^
-    DISK\CCALIVE.BAT DISK\CCFOR.BAT DISK\CCONE.BAT DISK\FDLTEST.BAT DISK\FDRTEST.BAT DISK\FD32TEST.BAT DISK\FDMTEST.BAT || goto :fail
+rem PMDOS.IMG (the boot disk), PMDOS2.IMG (help), PMDOS3.IMG
+rem (applications) and TESTS.IMG (the tests) were dropped on 2027-01-02
+rem (Charlie): they were one more set to bring up to date with every
+rem change, and nothing needed them.  PM-DOS starts and installs from
+rem the Setup disks, the CD and the USB image (IMAGES\SETUP, below), and
+rem MKHD.CMD makes the hard disks, which have the tests in C:\TESTS.
+rem The long-named files LFNTEST.BAT works on are in TESTIMG.IMG's root
+rem (above), which MOUNT gives a drive letter.  What was on which
+rem diskette, and why, is in NOTES.TXT and the history of this file.
 
 rem === the Setup disks - IMAGES\SETUP ===
 rem What a user installs PM-DOS from.  MKSETUP reads DISK\SETUP.LST (the

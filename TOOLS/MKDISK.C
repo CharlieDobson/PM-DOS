@@ -8,9 +8,7 @@
  *   options for either kind:
  *     -label <name> the volume label - the root directory entry and
  *                   the BPB's copy of it both - PM-DOS unless given.
- *                   Eleven characters, upper-cased; quote a space.
- *                   The test disk is "PM-DOS TEST", so that a VOL
- *                   tells the two floppies apart
+ *                   Eleven characters, upper-cased; quote a space
  *     -dir <name>   anywhere in the file list: everything after it
  *                   goes into this subdirectory of the root (one
  *                   level; a second -dir starts another directory
@@ -18,9 +16,9 @@
  *
  *   floppy options:
  *     -nolfn        leave out the long-file-name test set that a
- *                   floppy otherwise carries in its root.  The boot
- *                   disk is built with it: those files are test
- *                   material and the test disk carries them
+ *                   floppy otherwise carries in its root.  The Setup
+ *                   disks are built with it: those files are test
+ *                   material, and TESTIMG.IMG carries them
  *
  *   hard-disk options:
  *     -mbr <file>   install this 512-byte MBR bootstrap (its first
@@ -46,7 +44,7 @@
  * expected to be PMIO.SYS and PMDOS.SYS and get System+Hidden+ReadOnly;
  * RMDOS.SYS gets the same wherever in the root's list it comes, by
  * name.  A disk whose every file goes into a -dir has no
- * system files, which is what the test disk wants.  Disks use
+ * system files.  Disks use
  * 63 sectors/track, 16 heads (the matching DOSBox imgmount line is
  * printed on completion).
  *
@@ -82,8 +80,8 @@ static uint32_t opt_spc = 0;
 
 /* -label: the volume label, as the root directory entry and the BPB's
    copy of it carry it - eleven characters, space-padded, upper case.
-   PM-DOS unless the command line says otherwise; the test floppy says
-   otherwise, so that a VOL tells the two disks apart. */
+   PM-DOS unless the command line says otherwise, as it does for the
+   Setup disks ("DISK      1" and on). */
 static uint8_t vol_label[12] = "PM-DOS     ";
 
 static void set_label(const char *s)
@@ -434,9 +432,9 @@ static int build_floppy(int argc, char **argv)
        read-only test disk can crosslink without a care; the disk is
        not read-only, CHKDSK reports the cross-links, and deleting one
        of the three would free the other two.  This is what
-       LFNTEST.BAT chews on.  -nolfn leaves the set out: the boot disk
-       is built that way, since these are test material and the test
-       disk carries them. */
+       LFNTEST.BAT chews on.  -nolfn leaves the set out: the Setup disks
+       are built that way, since these are test material, and
+       TESTIMG.IMG carries them. */
     if (!nolfn) {
         static const char content[] = "This file wears a long name.\r\n";
         static const char *const lnames[3] = {
