@@ -1,6 +1,6 @@
 @echo off
 rem ===================================================================
-rem BUILD.CMD - build the PM-DOS kernel, a boot floppy and a test floppy
+rem BUILD.CMD - build the PM-DOS kernel, a test floppy and the Setup disks
 rem
 rem Needs Open Watcom 1.9 (wasm + wlink) on the PATH.  MASM 6.1x also
 rem assembles the sources (ml /c), swap the assembler lines if wanted.
@@ -44,25 +44,14 @@ rem                  the screen fonts of the code pages, which MODE
 rem                  loads into DISPLAY.SYS
 rem
 rem and, in IMAGES\:
-rem     PMDOS.IMG    the boot disk: a bootable 1.44M floppy with PM-DOS
-rem                  on it and nothing else - the kernel, the shells,
-rem                  the commands, CONFIG.SYS, AUTOEXEC.BAT and the two
-rem                  text files
-rem     PMDOS2.IMG   the help disk: HELP.EXE and HELP.HLP, which do not
-rem                  fit on the boot disk, and LRGDISK.386 and
-rem                  LRGSTAT.EXE, which stopped fitting on 2026-10-24,
-rem                  and what came after it: MODE, DEBUG, QBASIC with
-rem                  QBASIC.HLP, QBRUN and CHECKERS.BAS
-rem     PMDOS3.IMG   the applications disk: PMWRITE.EXE, which is over
-rem                  half a megabyte and fits on neither of the others,
-rem                  XARC.EXE, which was on no diskette until this one
-rem                  had the room, TREEVIEW.EXE, and MPLAY.EXE with
-rem                  SBLASTER.SYS and ES1371.SYS
 rem     TESTS.IMG    the test disk: every test program, batch file and
 rem                  key file, in \TESTS, and the long-named fixtures
-rem                  in its root.  Not a system disk.  The tests left
-rem                  the boot floppy on 2026-10-08, when the two no
-rem                  longer fitted on one
+rem                  in its root.  Not a system disk
+rem     SETUP\       the Setup disks (DISK1.IMG ...), SETUPUSB.IMG and
+rem                  PMDOSCD.ISO, which PM-DOS is started and installed
+rem                  from.  PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG, the
+rem                  diskettes that ran PM-DOS without Setup, were
+rem                  dropped on 2027-01-02
 rem
 rem BIN\ holds what a PM-DOS disk is MADE OF; IMAGES\ holds the finished
 rem media, which is why the disk images are not in it.  MKHD.CMD turns
@@ -369,8 +358,8 @@ rem kernel, the commands - and BIN\TESTS\ is everything written to prove
 rem one thing about it.  The split is by what SHIPS, so a new test
 rem program lands in TESTS by default and a new COMMAND has to be
 rem named; having to name it is the point.  On the hard-disk images
-rem they land the same way, through MKDISK.EXE's -dir switch; on
-rem floppies they are a disk each, PMDOS.IMG and TESTS.IMG.
+rem they land the same way, through MKDISK.EXE's -dir switch, and the
+rem tests have a floppy of their own, TESTS.IMG.
 if not exist BIN\TESTS mkdir BIN\TESTS
 rem IMAGES\ is the third of those: not an ingredient and not a test
 rem program, but the finished disk an emulator mounts.  MKDISK.EXE
@@ -1082,8 +1071,7 @@ rem MODE is TREE's kind of C program, with no heap and no ^C handler:
 rem the printer and serial ports, the screen and the keyboard.  What
 rem MS-DOS's MODE left resident - LPTn=COMm and RETRY= - is the
 rem kernel's here (21h/F1h AL=28h), and the screen and the keyboard's
-rem repeat are 21h/F0h AL=0Ch and 0Dh.  It goes on the help disk,
-rem because the boot disk is full.
+rem repeat are 21h/F0h AL=0Ch and 0Dh.
 cd CMD\MODE
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -os -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
@@ -1103,8 +1091,7 @@ rem DEBUG is C with DOSINT.ASM's thunks (INT 21h/25h/26h, IN, OUT, a ^C
 rem handler and a small setjmp for A).  It debugs a native program the
 rem kernel holds one level down (21h/F1h AL=29h); its D/E/F/C/M/S/H and
 rem the 16-bit disassembler match 6.22, and it adds 32-bit registers and
-rem 386 opcodes for a native program.  On the help disk, the boot disk
-rem being full.
+rem 386 opcodes for a native program.
 cd CMD\DEBUG
 wasm -q -dD32 -i=..\..\INC dosint.asm           || goto :fail
 wcc386 -q -bt=dos -mf -3r -s -zl -zld -zm -os -w4 -we -zp4 -i=..\LIB main.c    || goto :fail
@@ -2673,10 +2660,10 @@ cd ..
 
 echo === DBGTEST.EXE, DBGTGT.EXE (21h/F1h AL=29h, the door for a debugger) ===
 rem DBGTEST loads DBGTGT.EXE from the current directory, then steps,
-rem stops and faults it: 33 checks.  Start it from the boot diskette:
-rem its last two checks load A:\COMMAND.COM and A:\NOSUCH.EXE, and with
-rem no diskette in A: it stops at a critical error.  RUNTESTS does not
-rem run it.
+rem stops and faults it: 33 checks.  Start it with a diskette in A:
+rem that has COMMAND.COM on it (SYS A: puts one there): its last two
+rem checks load A:\COMMAND.COM and A:\NOSUCH.EXE, and with no diskette
+rem in A: it stops at a critical error.  RUNTESTS does not run it.
 cd TOOLS
 wasm -q -i=..\INC dbgtgt.asm                     || goto :fail
 wlink form raw bin option offset=0x2000 name ..\BIN\TESTS\DBGTGT.EXE file dbgtgt.obj || goto :fail
@@ -3037,66 +3024,14 @@ rem a picture of another one.
 echo === TESTIMG.IMG (a disk image, to be mounted as a file) ===
 TOOLS\MKDISK.EXE BIN\TESTS\TESTIMG.IMG BIN\BOOT.BIN DISK\IMGFILE.TXT || goto :fail
 
-rem === PMDOS.IMG - the boot disk ===
-rem PM-DOS and nothing else: BIN\ and the files that ride with it.
-rem -nolfn keeps MKDISK's long-named fixtures off it - they are test
-rem material, and the test disk has them in its root, where LFNTEST.BAT
-rem looks.  LRGDISK.386 and LRGSTAT.EXE, which ship but have a use only
-rem on a hard disk with Windows on it, went to the help disk on
-rem 2026-10-24, when GPT and exFAT in the kernel and FDISK left the boot
-rem disk without room for AUTOEXEC.TXT.  ACROREAD.EXE followed them on
-rem 2026-10-25, when the disk was full to its last cluster and the
-rem kernel had to grow again: a PDF reader is not needed to start or
-rem mend a machine.  CONFIG.TXT and AUTOEXEC.TXT stay in DISK\ but go on
-rem no disk since 2026-10-30 (Charlie): HELP says the same things.
-rem FSCONV.EXE joined SCANDISK and DEFRAG on 2026-12-25: a drive is
-rem best converted with nothing on it in use, from a diskette (25K of
-rem the 193K that was left).
-echo === PMDOS.IMG (the boot disk) ===
-TOOLS\MKDISK.EXE IMAGES\PMDOS.IMG BIN\BOOT.BIN -nolfn BIN\PMIO.SYS BIN\PMDOS.SYS BIN\CMD.EXE BIN\COMMAND.COM ^
-    BIN\CHOICE.COM BIN\MORE.COM BIN\SORT.COM BIN\SYS.COM BIN\FORMAT.COM BIN\MEM.EXE ^
-    BIN\FDISK.EXE BIN\MOUNT.EXE BIN\CACHE.EXE BIN\UNDELETE.EXE BIN\CDEX.EXE BIN\MOVE.EXE BIN\DELTREE.EXE BIN\TREE.EXE BIN\ATTRIB.EXE BIN\CHKDSK.EXE BIN\LABEL.EXE BIN\XCOPY.EXE BIN\EDIT.EXE ^
-    BIN\FC.EXE BIN\FIND.EXE BIN\DISKCOPY.COM BIN\DISKCOMP.COM BIN\ISAPNP.EXE BIN\SHUTDOWN.EXE BIN\PMD.EXE BIN\DOSSHELL.EXE BIN\SCANDISK.EXE BIN\DEFRAG.EXE BIN\FSCONV.EXE ^
-    BIN\KEYB.COM BIN\COUNTRY.SYS BIN\KEYBOARD.SYS BIN\USB.EXE BIN\SETVER.EXE BIN\ANSI.SYS BIN\RAMDISK.SYS BIN\X87EMU.SYS ^
-    BIN\RMDOS.SYS BIN\RMCD.SYS BIN\RMCACHE.SYS README.TXT DISK\CONFIG.SYS DISK\SCANDISK.INI DISK\AUTOEXEC.BAT || goto :fail
-
-rem === PMDOS2.IMG - the help disk (HELP.IMG until 2026-10-25) ===
-rem HELP.EXE and HELP.HLP, which is 200K of text: the boot floppy was
-rem full by the time they were written (64K free), so they travel on
-rem a third disk, as MS-DOS's did.  MKHD.CMD puts both on the hard
-rem disks, where HELP is found along the PATH.  The two Windows files
-rem joined them here when the boot disk filled (see PMDOS.IMG above),
-rem MODE.EXE, which was written after it had, and ACROREAD.EXE, which
-rem was moved off it to give the kernel room - and left this one on
-rem 2026-11-13, when PMWRITE took its place.  QBASIC.EXE and its
-rem QBASIC.HLP (half a megabyte between them) came after, then
-rem TREEVIEW.EXE, and QBRUN.EXE (Make EXE File's runtime) last.
-rem TREEVIEW.EXE went on to the applications disk on 2026-11-14, so
-rem that this one has room for the help to grow: 360K free then.
-rem DISPLAY.SYS and the three .CPI files came on 2026-12-19, beside
-rem MODE.EXE, which loads them: 175K of the 380K that was left.
-rem CHECKERS.BAS, a game for QBASIC, came on 2026-12-31: 51K.
-echo === PMDOS2.IMG (the help disk) ===
-TOOLS\MKDISK.EXE IMAGES\PMDOS2.IMG BIN\BOOT.BIN -label "PM-DOS HELP" -nolfn BIN\HELP.EXE DISK\HELP.HLP BIN\LRGDISK.386 BIN\LRGSTAT.EXE BIN\UNDELETE.386 BIN\MODE.EXE BIN\DISPLAY.SYS BIN\EGA.CPI BIN\EGA2.CPI BIN\EGA3.CPI BIN\DEBUG.EXE BIN\QBASIC.EXE DISK\QBASIC.HLP BIN\QBRUN.EXE DISK\CHECKERS.BAS || goto :fail
-
-rem === PMDOS3.IMG - the applications disk ===
-rem The full-screen programs that are not needed to start or mend a
-rem machine.  The help disk had 300K free when ACROREAD left it and
-rem PMWRITE is more than twice that, so the word processor began this
-rem disk.  XARC.EXE, a third of a megabyte, had never been on a diskette
-rem at all - Setup and the hard disks were the only way to it - and
-rem TREEVIEW.EXE came across from the help disk.  The boot disk keeps
-rem what it had: DOSSHELL, PMD, SCANDISK and DEFRAG are on it with 200K
-rem to spare, and that room is the kernel's to grow into.  What is on
-rem no diskette still is the network (the drivers, NET, WGET and the
-rem rest: 740K), which fits beside nothing here.  MKHD.CMD puts all of
-rem it on the hard disks and SETUP.LST on the Setup disks.  MPLAY.EXE
-rem and the two sound card drivers came on 2026-11-15, into the 390K
-rem that was left.
-rem CERULEAN.EXE (2027-01-01) is with the network, on no diskette: it
-rem is no use without the drivers, and there is not the room.
-echo === PMDOS3.IMG (the applications disk) ===
-TOOLS\MKDISK.EXE IMAGES\PMDOS3.IMG BIN\BOOT.BIN -label "PM-DOS APPS" -nolfn BIN\PMWRITE.EXE BIN\XARC.EXE BIN\TREEVIEW.EXE BIN\MPLAY.EXE BIN\SBLASTER.SYS BIN\ES1371.SYS || goto :fail
+rem === No PM-DOS diskettes ===
+rem PMDOS.IMG (the boot disk), PMDOS2.IMG (help) and PMDOS3.IMG
+rem (applications) were dropped on 2027-01-02 (Charlie): they were one
+rem more set to bring up to date with every change, and nothing needed
+rem them.  PM-DOS starts and installs from the Setup disks, the CD and
+rem the USB image (IMAGES\SETUP, below), and MKHD.CMD makes the hard
+rem disks.  What was on which diskette, and why, is in NOTES.TXT and
+rem the history of this file.
 
 rem === TESTS.IMG - the test disk ===
 rem Everything written to prove one thing about the kernel: BIN\TESTS\
@@ -3105,7 +3040,7 @@ rem layout is a hard disk's (C:\TESTS) whichever letter the disk is in.
 rem One floppy held both until 2026-10-08, when it was nearly full.
 rem BOOT.BIN is there because MKDISK takes the BPB from it; a machine
 rem started from this disk says "PMIO.SYS not found", which is the
-rem right answer.  The label is what tells the two disks apart at VOL.
+rem right answer.  VOL shows its label, PM-DOS TEST.
 rem Not here: TESTIMG.IMG, which is a whole floppy by itself, and the
 rem big 16-bit guests MKHD seeds, which are not built and are 500K.
 echo === TESTS.IMG (the test disk) ===

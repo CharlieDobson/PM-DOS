@@ -2273,11 +2273,11 @@ PM-DOS looks for a program typed at the prompt in the current directory
 first, then in each PATH directory in turn, as a .COM, an .EXE and a .BAT
 in each.  The first one found runs.
 
-\bWhat the boot disk sets\p
+\bWhat Setup sets\p
 
-AUTOEXEC.BAT on the PM-DOS disk sets the path to its root.  A system
-kept in C:\\DOS puts that directory in the path, so its commands run
-from anywhere.
+On a new system, Setup puts the directory PM-DOS is installed in, such
+as C:\\DOS, in the path, so its commands run from anywhere.  PM-DOS
+started from the CD has the CD's \\PMDOS directory in the path.
 
 \bLength\p
 
@@ -2294,7 +2294,7 @@ The path is a line of the environment, which SET shows.
  
 To search C:\\DOS and then C:\\UTILS after the current directory:
 
-    path c:\\dos;c:\utils
+    path c:\\dos;c:\\utils
 
 To see it:
 
@@ -2540,8 +2540,8 @@ For the other commands written for batch files, see <\aBatch Commands\vBatch\v>.
  
 \bIn CONFIG.SYS\p
 
-A REM line in CONFIG.SYS is skipped.  The boot disk's CONFIG.SYS uses
-REM to keep three test lines ready to turn on.
+A REM line in CONFIG.SYS is skipped, so REM can turn off a line
+without deleting it.
 
 \bRedirection characters\p
 

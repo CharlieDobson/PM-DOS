@@ -53567,3 +53567,41 @@ PMDOS2.IMG, DISK1, DISK2, SETUPUSB.IMG, PMDOSCD.ISO, CD\ and STAGE\;
 HD16.IMG and HD32.IMG patched in place (both files in the root).  VM:
 HD16.IMG, HD32.IMG and PMDOS2.IMG, the old ones kept as
 .bak-20270101-2110.
+
+NO PM-DOS DISKETTES: PMDOS.IMG, PMDOS2.IMG AND PMDOS3.IMG DROPPED
+(2027-01-02)
+
+Charlie: "Let's get rid of PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG.  I
+don't see a need for them and it's just another thing to have to
+update with every change that I'm not getting value out of."
+  - BUILD.CMD no longer makes them.  PM-DOS starts and installs from
+the Setup disks, SETUPUSB.IMG and PMDOSCD.ISO (IMAGES\SETUP), and
+MKHD.CMD makes the hard disks.  TESTS.IMG, the test disk, stays.
+Nothing else used the three: RUNTESTS and NLSTESTS make their own
+disks, the VM starts from HD16 with A: empty, and the release
+packages are made from the Setup disks.
+  - Earlier the same night PMDOS.386 had been put on PMDOS2.IMG (never
+committed); it went with the disk.  Setup disk 1 has it (PMDOS.38_)
+and the CD has it unpacked in \PMDOS.
+  - Help: the PATH topic said AUTOEXEC.BAT "on the PM-DOS disk" put
+its root in the path, which was the boot diskette's; it now says what
+Setup and the CD set.  The REM topic's "three test lines" in the boot
+disk's CONFIG.SYS had been gone for a while; it now says what REM is
+for.  DISK\AUTOEXEC.TXT, which describes the boot disk, says at the
+top that the disk is gone.  DISK\AUTOEXEC.BAT stays: MKHD.CMD makes
+the hard disks' AUTOEXEC.BAT from it.
+  DELIVERED: HELP.HLP 353,160 -> 353,170.  BUILD.CMD in a mirror
+(C:\Temp\pmk\v074e): Build OK, BIN and TESTS.IMG the same byte for
+byte, the Setup media changed only for HELP.HLP.  RUNTESTS -All and
+NLSTESTS: all matched, no baseline moved.  IMAGES: DISK1, DISK2,
+SETUPUSB.IMG, PMDOSCD.ISO, CD\ and STAGE\; HD16.IMG and HD32.IMG
+patched in place.  VM: HD16.IMG and HD32.IMG, the old ones kept as
+.bak-20270102-0123.  PMDOS.IMG, PMDOS2.IMG and PMDOS3.IMG deleted
+from IMAGES and from the VM, with the VM's 37 .bak copies of them.
+  Then (Charlie: "fix the c:\utils help example too"): PATH's example
+was written "c:{u}tils" in 11INTERN.TXT, and {u} is the underline
+code, so HELP showed "path c:\dos;c:tils" with "tils" underlined.  It
+is "c:\utils" now, and no other {u} in the help is a path.  HELP.HLP
+353,171.  Mirror C:\Temp\pmk\v074f: Build OK, only the Setup media
+moved; RUNTESTS -All and NLSTESTS all matched.  Delivered the Setup
+media and HD16/HD32 (tree and VM, .bak-20270102-0144).

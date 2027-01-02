@@ -59,8 +59,7 @@ param(
 # machine's C: - which is how a real machine meets PM-DOS for the first
 # time and was the one boot nothing here had ever made.  What the guest
 # writes to A: is read back with FLOPGET.PL.  -Floppy2 puts a second
-# image in B:, which since 2026-10-08 is where the tests are:
-# IMAGES\PMDOS.IMG boots and IMAGES\TESTS.IMG has \TESTS.
+# image in B:, such as IMAGES\TESTS.IMG, which has the tests in \TESTS.
 #
 # WHY IT EXISTS.  86Box and DOSBox 0.74 both put a window on the screen
 # of the person at the machine; DOSBox-X with the SDL dummy driver puts
